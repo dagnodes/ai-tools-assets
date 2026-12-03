@@ -26,7 +26,7 @@ jobs:
   # runs with this repository's signing secrets, so the code it runs changes
   # only in a reviewed commit here.
   ai-tools-assets:
-    uses: dagnodes/ai-tools-assets-tools/.github/workflows/set-release.yml@e94784e4390442112481ff1ae7274d0e16750a89 # v1.6.0
+    uses: dagnodes/ai-tools-assets-tools/.github/workflows/set-release.yml@4fdf13b2a8ee6eb4cce9a7ea221efd83c41be070 # v1.7.0
     permissions:
       contents: write
     secrets: inherit
