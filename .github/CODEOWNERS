@@ -1,15 +1,15 @@
 # Review requests route to the maintainers team, which holds write access to
 # this repository; a code owner without write access is ignored.
-* @dag-node/ai-tools-maintainers
+* @dagnodes/ai-tools-maintainers
 
 # A set is reviewed by its maintainers; add a line per set as sets land.
 # core, keys, libs, the marketplace catalogue, the publisher, the reserved
 # names and .github/ (CI, this file, the templates) need repository-owner
 # review.
-/sets/core/ @dag-node/ai-tools-maintainers
-/keys/ @dag-node/ai-tools-maintainers
-/.claude-plugin/ @dag-node/ai-tools-maintainers
-/publisher.conf @dag-node/ai-tools-maintainers
-/tools/reserved-words.txt @dag-node/ai-tools-maintainers
-/tools/check-publisher @dag-node/ai-tools-maintainers
-/.github/ @dag-node/ai-tools-maintainers
+/sets/core/ @dagnodes/ai-tools-maintainers
+/keys/ @dagnodes/ai-tools-maintainers
+/.claude-plugin/ @dagnodes/ai-tools-maintainers
+/publisher.conf @dagnodes/ai-tools-maintainers
+/tools/reserved-words.txt @dagnodes/ai-tools-maintainers
+/tools/check-publisher @dagnodes/ai-tools-maintainers
+/.github/ @dagnodes/ai-tools-maintainers

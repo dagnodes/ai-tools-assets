@@ -4,10 +4,10 @@
   "version": "0.3.0",
   "description": "Community baseline skills and subagents",
   "author": {
-    "name": "dag-node",
-    "email": "tools@dagnode.com"
+    "name": "dagnodes",
+    "email": "tools@dagnodes.org"
   },
-  "homepage": "https://github.com/dag-node/ai-tools-assets",
-  "repository": "https://github.com/dag-node/ai-tools-assets",
+  "homepage": "https://github.com/dagnodes/ai-tools-assets",
+  "repository": "https://github.com/dagnodes/ai-tools-assets",
   "license": "MIT"
 }

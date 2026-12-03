@@ -7,6 +7,18 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Published by `dagnodes`.** The set's manifests name the publisher
+  `dagnodes` and the contact `tools@dagnodes.org`, and the marketplace is
+  `dagnodes-ai-tools-assets`, in the repository `dagnodes/ai-tools-assets`.
+  A Claude Code installation that added the marketplace under its previous
+  name adds it again from that repository.
+- **Signed with the DagNodes package-signing key.** The zip, `SHA256SUMS`
+  and the RPM carry signatures of the key whose primary fingerprint is
+  `DA96EBDF01A6A635B1B4C28E4979D56134061DC2`, and `pkgs.dagnodes.org` serves
+  the RPM. Releases up to 0.3.0 keep the previous key's signatures.
+
 ## [0.3.0] - 2026-11-08
 
 ### Added
