@@ -7,6 +7,8 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-03
+
 ### Changed
 
 - **Published by `dagnodes`.** The set's manifests name the publisher
