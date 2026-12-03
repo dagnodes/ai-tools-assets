@@ -1,8 +1,8 @@
 {
-  "name": "dag-node-ai-tools-assets",
+  "name": "dagnodes-ai-tools-assets",
   "owner": {
-    "name": "dag-node",
-    "email": "tools@dagnode.com"
+    "name": "dagnodes",
+    "email": "tools@dagnodes.org"
   },
   "description": "Skills and subagents for coding agents, released as versioned sets",
   "plugins": [

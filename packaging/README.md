@@ -18,7 +18,7 @@ in [docs/development/release.md](../docs/development/release.md).
 
 [release.yml](../.github/workflows/release.yml) calls the reusable
 `set-release.yml` of
-[ai-tools-assets-tools](https://github.com/dag-node/ai-tools-assets-tools),
+[ai-tools-assets-tools](https://github.com/dagnodes/ai-tools-assets-tools),
 which holds the [nFPM](https://nfpm.goreleaser.com/) template and the signing
 steps; that repository's `packaging/README.md` states the inputs, the
 `release` environment and each step. The tag is signed by a maintainer key the
@@ -34,7 +34,7 @@ A release attaches:
 | `SHA256SUMS`, `SHA256SUMS.asc` | the set's file inventory and its detached signature |
 | `ai-tools-assets-sets-<set>-<version>-1.<dist>.noarch.rpm` | the set under `/usr/share/ai-tools-assets/<set>/`, `SHA256SUMS.asc` included, with an RPM header signature; one per `<dist>` of `el9`, `el10` and `fc44`, served from that distribution's tree |
 
-The dag-node package-signing key, the key `rpm.dagnode.com` serves, makes every
+The dagnodes package-signing key, the key `pkgs.dagnodes.org` serves, makes every
 signature. A host verifies the RPM with `rpmkeys -K` and installs it
 from that repository with `dnf install ai-tools-assets-sets-<set>`. Claude Code
 installs the zip as a plugin through an `archive` marketplace source,

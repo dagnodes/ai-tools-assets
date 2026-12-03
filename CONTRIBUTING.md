@@ -88,14 +88,14 @@ that is how ai-tools-base overrides a packaged set on one host.
 with the contacts every set ships with:
 
 ```ini
-publisher=dag-node
-contact=tools@dagnode.com
-maintainers=[maintainers@dagnode.com]
-source=https://github.com/dag-node/ai-tools-assets
+publisher=dagnodes
+contact=tools@dagnodes.org
+maintainers=[tools@dagnodes.org]
+source=https://github.com/dagnodes/ai-tools-assets
 ```
 
 The marketplace is `<publisher>-ai-tools-assets`, so a user installs
-`ai-tools-assets-core@dag-node-ai-tools-assets`, and every set other than
+`ai-tools-assets-core@dagnodes-ai-tools-assets`, and every set other than
 `core` starts with the publisher. Each `set.conf` carries the publisher's
 `maintainers` and `source`, because base reads the installed `set.conf`, and
 both plugin manifests and the marketplace carry the publisher and `contact` as
@@ -103,7 +103,7 @@ their `author` or `owner`, with `source` as `homepage` and `repository`.
 `tools/check-publisher` refuses a copy that differs from `publisher.conf` on
 every pull request. A release tag also requires the publisher to be the GitHub
 owner of the repository the tag is pushed to and `source` to be its URL, and
-refuses a `contact` or `maintainers` left at `dagnode.com` by any other
+refuses a `contact` or `maintainers` left at `dagnodes.org` by any other
 publisher. An unchanged fork therefore passes its pull requests, which
 a contributor's fork needs, and fails its first release.
 

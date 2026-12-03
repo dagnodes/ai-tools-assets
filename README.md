@@ -35,8 +35,8 @@ In Claude Code, add the repository as a marketplace and install a set as
 a plugin:
 
 ```text
-/plugin marketplace add dag-node/ai-tools-assets
-/plugin install ai-tools-assets-core@dag-node-ai-tools-assets
+/plugin marketplace add dagnodes/ai-tools-assets
+/plugin install ai-tools-assets-core@dagnodes-ai-tools-assets
 ```
 
 Claude Code lists the plugin's skills and subagents as
@@ -45,7 +45,7 @@ Claude Code lists the plugin's skills and subagents as
 Codex reads the same marketplace file:
 
 ```bash
-codex plugin marketplace add dag-node/ai-tools-assets
+codex plugin marketplace add dagnodes/ai-tools-assets
 ```
 
 It installs a set's skills from it; the subagents are in Claude Code's format
@@ -55,7 +55,7 @@ Qwen Code installs a set from the same marketplace, skills and subagents
 both, and converts the subagents to its own format:
 
 ```bash
-qwen extensions install dag-node/ai-tools-assets:ai-tools-assets-core
+qwen extensions install dagnodes/ai-tools-assets:ai-tools-assets-core
 ```
 
 Install through the marketplace rather than from a path to `sets/core`: from
@@ -66,7 +66,7 @@ Gemini CLI installs skills, from one skill's directory or from a set's whole
 `skills/` directory:
 
 ```bash
-gemini skills install https://github.com/dag-node/ai-tools-assets.git --path sets/core/skills --consent
+gemini skills install https://github.com/dagnodes/ai-tools-assets.git --path sets/core/skills --consent
 ```
 
 Gemini CLI, Codex and OpenCode also read skills from `~/.agents/skills`.
@@ -74,7 +74,7 @@ Agents run through `ollama launch` take skills the way the agent they start
 does.
 
 With [Agent Tools
-Restricted](https://github.com/dag-node/tools-agent-tools-restricted)
+Restricted](https://github.com/dagnodes/tools-agent-tools-restricted)
 (`ai-tools-base`), install the set's package and name the assets to enable
 in the root-owned `AI_TOOLS_ASSETS` list. Installing a package does not enable
 any asset. A host holds the package at an installed version with dnf's

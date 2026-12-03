@@ -27,8 +27,8 @@ import pathlib
 import re
 import sys
 
-UPSTREAM_PUBLISHER = "dag-node"
-UPSTREAM_DOMAIN = "dagnode.com"
+UPSTREAM_PUBLISHER = "dagnodes"
+UPSTREAM_DOMAIN = "dagnodes.org"
 MARKETPLACE_SUFFIX = "-ai-tools-assets"
 PLUGIN_PREFIX = "ai-tools-assets-"
 NAME_RULE = re.compile(r"^(?!.*--)[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")

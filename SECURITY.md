@@ -47,8 +47,8 @@ Only the latest release of each set is supported for security updates.
 Please report suspected vulnerabilities privately:
 
 * [GitHub private vulnerability
-  reporting](https://github.com/dag-node/ai-tools-assets/security/advisories/new).
-* Alternatively, email **[tools@dagnode.com](mailto:tools@dagnode.com)**
+  reporting](https://github.com/dagnodes/ai-tools-assets/security/advisories/new).
+* Alternatively, email **[tools@dagnodes.org](mailto:tools@dagnodes.org)**
   with the subject prefix `[SECURITY]`.
 
 Do not include vulnerability details in public issues or pull requests.
