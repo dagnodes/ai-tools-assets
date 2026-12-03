@@ -1,7 +1,7 @@
 # Branching and release
 
 How a change to a set reaches `develop`, becomes a signed `<set>/v<semver>` tag
-on `main` and an RPM on `rpm.dagnode.com`, and how the tools pin moves.
+on `main` and an RPM on `pkgs.dagnodes.org`, and how the tools pin moves.
 
 ## The flow
 
@@ -26,11 +26,11 @@ on `main` and an RPM on `rpm.dagnode.com`, and how the tools pin moves.
    create-release, dispatch
       |
       v
-   GitHub release + rpm.dagnode.com
+   GitHub release + pkgs.dagnodes.org
 ```
 
 The rulesets of the repository decide the merge methods and who may tag. Each
-row is read from `gh api repos/dag-node/ai-tools-assets/rulesets`:
+row is read from `gh api repos/dagnodes/ai-tools-assets/rulesets`:
 
 | Ref | Ruleset | What it does |
 |---|---|---|
@@ -75,8 +75,8 @@ a patch, and a new skill, subagent or script option is a minor.
 
    ```bash
    git fetch origin
-   gh pr create --repo dag-node/ai-tools-assets --base main --head develop --title "Merge develop" --body "$(git log --reverse --format='- %h **%s**' origin/main..origin/develop)"
-   gh pr merge <number> --repo dag-node/ai-tools-assets --merge --admin
+   gh pr create --repo dagnodes/ai-tools-assets --base main --head develop --title "Merge develop" --body "$(git log --reverse --format='- %h **%s**' origin/main..origin/develop)"
+   gh pr merge <number> --repo dagnodes/ai-tools-assets --merge --admin
    ```
 
    `protect-main` asks for one approving review from a code owner,
@@ -119,9 +119,9 @@ a patch, and a new skill, subagent or script option is a minor.
    and `SHA256SUMS`, builds and signs the `el9`, `el10` and `fc44` RPMs,
    creates the release
    with what [packaging/README.md](../../packaging/README.md) lists, and asks
-   `dag-node/rpm` to publish the RPMs. The release is published when each RPM
+   `dagnodes/pkgs` to publish the RPMs. The release is published when each RPM
    answers at its tree,
-   as `https://rpm.dagnode.com/el/9/x86_64/ai-tools-assets-sets-core-0.3.0-1.el9.noarch.rpm`
+   as `https://pkgs.dagnodes.org/el/9/x86_64/ai-tools-assets-sets-core-0.3.0-1.el9.noarch.rpm`
    does for EL9 (`el/10` and `fedora/44` for the others); the publish run lags
    the dispatch by minutes.
 
@@ -131,11 +131,11 @@ a patch, and a new skill, subagent or script option is a minor.
 ## Pinning the tools
 
 Both `uses:` lines under `.github/workflows/` name a workflow
-of `dag-node/ai-tools-assets-tools` at one full commit SHA, with a comment
+of `dagnodes/ai-tools-assets-tools` at one full commit SHA, with a comment
 naming what the SHA is, as in `release.yml`:
 
 ```yaml
-uses: dag-node/ai-tools-assets-tools/.github/workflows/set-release.yml@b11c27282193da07f1067ce905de6974e420c433 # v1.5.0
+uses: dagnodes/ai-tools-assets-tools/.github/workflows/set-release.yml@b11c27282193da07f1067ce905de6974e420c433 # v1.5.0
 ```
 
 A full SHA in a reviewed commit, not the moving `v1` tag, because the called
@@ -158,7 +158,7 @@ When the tools' `check-images` reports a retired digest, every pull request
 here fails at that step until the tools' `develop` carries the refreshed pin
 and this repository pins that commit. The tools' release page holds
 the procedure, [The digest
-refresh](https://github.com/dag-node/ai-tools-assets-tools/blob/develop/docs/development/release.md#the-digest-refresh);
+refresh](https://github.com/dagnodes/ai-tools-assets-tools/blob/develop/docs/development/release.md#the-digest-refresh);
 this repository's half, in a clean checkout on `develop` equal
 to `origin/develop`, with the tools checked out beside it:
 
