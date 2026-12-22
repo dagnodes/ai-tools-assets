@@ -448,9 +448,9 @@ class RetireTest(RefIndexCase):
         self.assertRegex(out, re.compile(r"^MSG-[A-Z][0-9][A-Z][0-9]$", re.M))
 
 
-class RetireRefusalTest(RefIndexCase):
-    """`retire` decides the whole run before it writes, so a refusal announces no reftag and leaves
-    the retired file absent, or as it was."""
+class RetireRefusalCase(RefIndexCase):
+    """`retire` decides the whole run before it writes, so a refusal does not announce a reftag and
+    leaves the retired file absent, or as it was."""
 
     EARLIER = "| q8r9 | MSG-Q8R9 | retired before | src/old.sh |  | die | 2026-01-02 | 0.1.0 |\n"
 
@@ -487,6 +487,9 @@ class RetireRefusalTest(RefIndexCase):
         out = self.assertRefuses(1, *files)
         self.assertEqual(re.findall(r"^(\S+:[0-9]+): still-cited \[(\S+)\] ", out, re.M),
                          list(sites))
+
+
+class RetireRefusalTest(RetireRefusalCase):
 
     def test_reftag_other_files_still_cite_refuses(self):
         # The shared fixture with src/s.sh gone and the files citing it as they were.
@@ -545,6 +548,85 @@ class RetireRefusalTest(RefIndexCase):
         self.assertEqual(rc, 2, out)
         self.assertIn("cannot write absent/retired.md", out)
         self.assertNotAnnounced(out)
+
+
+class RetireBaselineTest(RetireRefusalCase):
+    """With `--baseline`, `retire` writes a row only for a reftag the baseline index holds and
+    drops the others by name; a file that is not a whole index refuses the run."""
+
+    RETIRED = "retired MSG-G2N3 (no longer emitted) from src/gone.sh\n"
+    DROPPED = "dropped MSG-B5C6 (added on the branch) from src/new.sh: base.md does not hold it\n"
+
+    def setUp(self):
+        super().setUp()
+        self.run_ri("generate", "src/gone.sh", "src/kept.sh", "--out", "base.md")
+        self.fixture("src/new.sh", 'die MSG-B5C6 "added on the branch"')
+        self.run_ri("generate", "src/gone.sh", "src/kept.sh", "src/new.sh", "--out", "index.md")
+
+    def test_reftag_the_baseline_holds_is_recorded_and_another_is_dropped(self):
+        rc, out = self.retire("src/kept.sh", "--baseline", "base.md")
+        self.assertEqual((rc, out), (0, self.RETIRED + self.DROPPED))
+        rows = [line for line in self.read("retired.md").splitlines() if "| MSG-" in line]
+        self.assertEqual([row.split(" | ")[1] for row in rows], ["MSG-G2N3"])
+
+    def test_repeat_run_leaves_the_retired_file_as_it_is(self):
+        self.retire("src/kept.sh", "--baseline", "base.md")
+        first = self.read("retired.md")
+        rc, out = self.retire("src/kept.sh", "--baseline", "base.md")
+        self.assertEqual((rc, out), (0, self.DROPPED))
+        self.assertEqual(self.read("retired.md"), first)
+
+    def test_run_that_drops_each_reftag_does_not_create_the_retired_file(self):
+        rc, out = self.retire("src/gone.sh", "src/kept.sh", "--baseline", "base.md")
+        self.assertEqual((rc, out), (0, self.DROPPED))
+        self.assertFalse((self.root / "retired.md").exists())
+
+    def test_index_without_reftags_is_a_baseline(self):
+        self.fixture("empty.md")
+        self.run_ri("generate", "empty.md", "--out", "base.md")
+        rc, out = self.retire("src/gone.sh", "src/kept.sh", "--baseline", "base.md")
+        self.assertEqual((rc, out), (0, self.DROPPED))
+
+    def test_without_the_option_each_reftag_is_recorded(self):
+        rc, out = self.retire("src/kept.sh")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(re.findall(r"^retired (\S+) ", out, re.M), ["MSG-G2N3", "MSG-B5C6"])
+
+    def test_cited_reftag_refuses_whether_or_not_the_baseline_holds_it(self):
+        for reftag in ("MSG-G2N3", "MSG-B5C6"):
+            with self.subTest(reftag=reftag):
+                self.fixture("docs/notes.md", "The refusal %s names the path." % reftag)
+                self.assertBlocked(("docs/notes.md:1", reftag),
+                                   files=("src/kept.sh", "docs/notes.md", "--baseline", "base.md"))
+
+    def test_baseline_that_cannot_be_read_refuses(self):
+        (self.root / "base.d").mkdir()
+        for baseline in ("absent.md", "base.d", ""):
+            with self.subTest(baseline=baseline):
+                out = self.assertRefuses(2, "src/kept.sh", "--baseline", baseline)
+                self.assertIn("cannot read %s:" % baseline, out)
+
+    def test_baseline_that_is_not_a_whole_index_refuses(self):
+        base = self.read("base.md")
+        head, rows = base[:base.index("| g2n3 ")], base[base.index("| g2n3 "):]
+        self.retire("src/kept.sh", retired="other-retired.md")
+        cases = {
+            "empty": "",
+            "cut in the prose": base[:40],
+            "cut before the ruled line": head[:head.rindex("|---|---|")],
+            "cut in a cell": base[:-12],
+            "cut at a cell's pipe": base[:base.rindex("|", 0, -4) + 1] + "\n",
+            "cut before the final newline": base[:-1],
+            "rows without the head": rows,
+            "a line that is not a row": base + "<<<<<<< HEAD\n",
+            "a retired file": self.read("other-retired.md"),
+            "prose": "# Notes\n",
+        }
+        for case, content in cases.items():
+            with self.subTest(case=case):
+                (self.root / "cut.md").write_text(content, encoding="utf-8")
+                out = self.assertRefuses(2, "src/kept.sh", "--baseline", "cut.md")
+                self.assertIn("cut.md is not a whole index", out)
 
 
 class HistoryTest(RefIndexCase):

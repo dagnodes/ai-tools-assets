@@ -7,6 +7,16 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **`retire --baseline` records what the main line held.** Given an
+  earlier index, such as the one at a branch's merge base,
+  `ref-index.py retire` writes a row only for a reftag that index holds,
+  and prints a `dropped` line for each other one. A file that cannot be
+  read, or is not a whole index, exits 2 and leaves the retired file as it
+  was. Before, a code added and removed on one branch took a row, which
+  was deleted by hand.
+
 ### Fixed
 
 - **`retire` refuses a reftag a file still cites.** Where a line outside
