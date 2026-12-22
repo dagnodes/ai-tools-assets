@@ -440,6 +440,66 @@ class RetireTest(RefIndexCase):
         self.assertRegex(out, re.compile(r"^MSG-[A-Z][0-9][A-Z][0-9]$", re.M))
 
 
+class RetireRefusalTest(RefIndexCase):
+    """`retire` decides the whole run before it writes, so a refusal announces no reftag and leaves
+    the retired file absent, or as it was."""
+
+    EARLIER = "| q8r9 | MSG-Q8R9 | retired before | src/old.sh |  | die | 2026-01-02 | 0.1.0 |\n"
+
+    def setUp(self):
+        super().setUp()
+        self.fixture("src/gone.sh", 'die MSG-G2N3 "no longer emitted"')
+        self.fixture("src/kept.sh", 'die MSG-K4P5 "still emitted"')
+        self.run_ri("generate", "src/gone.sh", "src/kept.sh", "--out", "index.md")
+
+    def retire(self, *args, retired="retired.md"):
+        return self.run_ri("retire", *args, "--index", "index.md", "--retired", retired)
+
+    def assertRefuses(self, status, *args):
+        """Drive `retire` without a retired file and beside one; return the second run's output."""
+        retired = self.root / "retired.md"
+        self.assertFalse(retired.exists())
+        rc, out = self.retire(*args)
+        self.assertEqual(rc, status, out)
+        self.assertNotAnnounced(out)
+        self.assertFalse(retired.exists())
+        retired.write_text(self.EARLIER, encoding="utf-8")
+        rc, out = self.retire(*args)
+        self.assertEqual(rc, status, out)
+        self.assertNotAnnounced(out)
+        self.assertEqual(self.read("retired.md"), self.EARLIER)
+        retired.unlink()
+        return out
+
+    def assertNotAnnounced(self, out):
+        self.assertNotRegex(out, re.compile(r"^(retired|dropped) ", re.M))
+
+    def test_file_that_cannot_be_read_refuses(self):
+        # The skipped file may hold the definition. A directory in a file's place cannot be read
+        # whoever runs the test, root included.
+        (self.root / "src/directory.sh").mkdir()
+        for unread in ("src/absent.sh", "src/directory.sh", "CHANGELOG.md"):
+            with self.subTest(unread=unread):
+                out = self.assertRefuses(2, "src/kept.sh", unread)
+                self.assertIn("cannot read %s" % unread, out)
+        rc, out = self.retire("src/kept.sh")
+        self.assertEqual((rc, out), (0, "retired MSG-G2N3 (no longer emitted) from src/gone.sh\n"))
+
+    def test_retired_file_that_cannot_be_read_refuses(self):
+        # Read as empty, it would have each id it lists recorded a second time.
+        (self.root / "retired.d").mkdir()
+        rc, out = self.retire("src/kept.sh", retired="retired.d")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("cannot read retired.d", out)
+        self.assertNotAnnounced(out)
+
+    def test_retired_file_that_cannot_be_written_announces_no_reftag(self):
+        rc, out = self.retire("src/kept.sh", retired="absent/retired.md")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("cannot write absent/retired.md", out)
+        self.assertNotAnnounced(out)
+
+
 class HistoryTest(RefIndexCase):
     """A released changelog entry cites the codes live at its release, so a citation of a retired
     id after a `ref-index: history` comment line is history; before it, and in any other file, it

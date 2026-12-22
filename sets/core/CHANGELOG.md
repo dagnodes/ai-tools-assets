@@ -9,6 +9,11 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`retire` refuses a run that did not read every file.** Where a source
+  file, a history file or the retired file cannot be read,
+  `ref-index.py retire` exits 2, does not announce a retirement, and leaves
+  the retired file as it was. Before, it skipped the file and recorded
+  every reftag that file defines as retired.
 - **A URI whose address holds a parenthesis is read back from the index.**
   `ref-index.py` ends the address at the `)` that closes the index row's
   link. Before, `where` did not find such a URI, and `retire` recorded it
