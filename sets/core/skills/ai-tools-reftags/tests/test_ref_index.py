@@ -269,6 +269,40 @@ class CodeTargetTest(RefIndexCase):
         self.assertLine("| m3p8 | [MSG-M3P8](src/nested.sh) | no agent provides \\\"${launcher}\\\" "
                         "-- refusing to launch | src/nested.sh |  | refuse |", out)
 
+    def assertRows(self, expected, *lines):
+        """The index of a script holding `lines` has one row per `(reftag, name, cited by)`."""
+        self.fixture("src/line.sh", *lines)
+        self.fixture("src/named.sh", 'die MSG-N4P5 "named elsewhere"')
+        rc, out = self.run_ri("generate", "src/line.sh", "src/named.sh")
+        rows = [[cell.strip() for cell in line.split("|")] for line in out.splitlines()
+                if re.match(r"\| [a-z][0-9]", line)]
+        self.assertEqual([(re.sub(r"\[(.*)\].*", r"\1", row[2]), row[3], row[5]) for row in rows],
+                         expected)
+
+    def test_rest_of_a_line_is_read_after_a_definition(self):
+        named = ("MSG-N4P5", "named elsewhere", "src/line.sh")
+        self.assertRows([("MSG-A2B3", "first", ""), ("MSG-C4D5", "second", ""),
+                         ("MSG-N4P5", "named elsewhere", "")],
+                        'warn MSG-A2B3 "first"; die MSG-C4D5 "second"')
+        for line, target in (
+                ('warn MSG-A2B3 "first"  # see MSG-N4P5', ("MSG-A2B3", "first", "")),
+                ('warn MSG-A2B3 "refuses (MSG-N4P5)"',
+                 ("MSG-A2B3", "refuses (MSG-N4P5)", "")),
+                ("# FN-K2M3: prints MSG-N4P5", ("FN-K2M3", "prints MSG-N4P5", ""))):
+            with self.subTest(line=line):
+                self.assertRows([target, named], line)
+
+    def test_definition_shape_inside_a_message_defines_no_target(self):
+        self.assertRows([("MSG-A2B3", "run: x; die MSG-N4P5 'y'", ""),
+                         ("MSG-N4P5", "named elsewhere", "src/line.sh")],
+                        """warn MSG-A2B3 "run: x; die MSG-N4P5 'y'\"""")
+
+    def test_citation_after_a_continued_call_is_read_on_its_own_line(self):
+        self.fixture("src/line.sh", "assert_msg MSG-N4P5 \\", '    "$out"  # see MSG-N6P7')
+        self.fixture("src/named.sh", 'die MSG-N4P5 "named elsewhere"')
+        rc, out = self.run_ri("check", "src/line.sh", "src/named.sh")
+        self.assertEqual(re.findall(r"^(\S+): undefined", out, re.M), ["src/line.sh:2"])
+
     def test_message_emitted_twice_is_a_duplicate(self):
         self.write_code_targets()
         self.fixture("src/twice.sh", 'warn MSG-M3N4 "a second situation under the same code"')
@@ -505,6 +539,17 @@ class RetireRefusalTest(RetireRefusalCase):
         # a code the program goes on printing is retired.
         self.fixture("src/gone.sh", 'die MSG-G2N3 "${name}: no longer emitted"')
         self.assertBlocked(("src/gone.sh:1", "MSG-G2N3"), files=("src/gone.sh", "src/kept.sh"))
+
+    def test_citation_beside_a_definition_refuses_and_a_second_definition_does_not(self):
+        for line in ('die MSG-K4P5 "still emitted"  # see MSG-G2N3',
+                     'die MSG-K4P5 "still emitted, unlike MSG-G2N3"'):
+            with self.subTest(line=line):
+                self.fixture("src/kept.sh", line)
+                self.assertBlocked(("src/kept.sh:1", "MSG-G2N3"), files=("src/kept.sh",))
+        self.fixture("src/kept.sh", 'warn MSG-K4P5 "still emitted"; die MSG-G2N3 "moved here"')
+        rc, out = self.retire("src/kept.sh")
+        self.assertEqual((rc, out), (0, ""))
+        self.assertFalse((self.root / "retired.md").exists())
 
     def test_one_cited_reftag_refuses_the_batch(self):
         # MSG-G2N3 is eligible and MSG-K4P5 is cited; the run without the citation records both.

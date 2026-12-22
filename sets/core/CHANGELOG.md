@@ -38,6 +38,12 @@ follow [Semantic Versioning](https://semver.org/).
   `ref-index.py retire` exits 2, does not announce a retirement, and leaves
   the retired file as it was. Before, it skipped the file and recorded
   every reftag that file defines as retired.
+- **The rest of a source line is read after a definition.**
+  `ref-index.py` reads a second emit call and a trailing comment
+  on the line, and a code named inside the message or a function's name.
+  Before, the first definition hid them: the index lacked the citation,
+  and `retire` recorded a code that the line still printed or cited.
+  An existing index may gain "cited by" entries, which `generate` writes.
 - **A URI whose address holds a parenthesis is read back from the index.**
   `ref-index.py` ends the address at the `)` that closes the index row's
   link. Before, `where` did not find such a URI, and `retire` recorded it
