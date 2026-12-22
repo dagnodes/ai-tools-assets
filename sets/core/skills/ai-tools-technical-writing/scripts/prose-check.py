@@ -62,6 +62,11 @@
 #                      AGENTS.md. Each is the mark of a domain rule rather than of a document that
 #                      holds global invariants and routes to the rest.
 #
+# One default check reads for damage rather than for wording:
+#
+#   substitution-residue  a backreference token (`\1` to `\9`) outside a code span, where a scripted
+#                      edit left it in place of the text it was to put back.
+#
 # Two default checks are word lists, since most of their words have no technical sense a second condition would have
 # to keep:
 #
@@ -436,8 +441,17 @@ LEGAL_REGISTER = re.compile(
     r"|void(?:s|ed|ing)|(?:is|are|was|were|be|becomes?|became|null and|renders?|rendered) void"
     r"|(?:the same|its|their|equal|has|have|had) standing|(?<!-)standing of)\b", re.I)
 
+# A BACKREFERENCE IN PROSE IS WHAT A SUBSTITUTION LEFT BEHIND. A replacement written `\\1`, or run by a tool that does
+# not read `\1` as a group, puts the token in the file in place of the text the group held, and the sentence it stood
+# in is gone from the page while every other check reads what is left of it. A token meant as code is in a code span,
+# as every literal is, so there is no form to tell apart: the token has no boundary, since what follows it is the next
+# word of the text (`**Done.**\1next`). ai-tools-base held none in 34684 sentences.
+SUBSTITUTION_RESIDUE = re.compile(r"\\[1-9]")
+
 DEFAULT_CHECKS = [
     ("bare-option", bare_option, CODE_SPAN_HINT),
+    ("substitution-residue", SUBSTITUTION_RESIDUE,
+     "restore the text a substitution replaced, or mark a backreference as code"),
     ("register-verb", REGISTER_VERB,
      "`allows` for a policy or a permission, `accepts` for a parser or a check, `adds` for a release"),
     ("legal-register", LEGAL_REGISTER,
@@ -1230,8 +1244,10 @@ BACKTICK_SPAN = re.compile(r"(`+)(?:(?!\1).)+?\1")
 QUOTED_SPAN = re.compile(BACKTICK_SPAN.pattern + r"|\"[^\"]*\"")
 # An address is machine-read wherever it appears, and its own path and query carry the separators every pattern here
 # looks for: a link destination reports the filename it ends in, while a bug-tracker URL reports the identifier in its
-# query. Neither is a literal a reader types.
-URL = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s)]+")
+# query. Neither is a literal a reader types. It ends at a backtick, which closes the code span an address stands
+# in: read as a part of the address, it left the span open to the next one, and the prose between them was taken
+# for code.
+URL = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s)`]+")
 # A doc-comment format marks its own literals, and the mark is that format's rather than Markdown's: `<c>`
 # and a `cref`/`name` reference in an XML doc comment, `{@code}` and `{@link}` in Javadoc. A literal marked that way is
 # marked, so it is read past exactly as a backticked span is -- reporting it would ask a C# or Java file to carry
