@@ -17,6 +17,13 @@ follow [Semantic Versioning](https://semver.org/).
   was. Before, a code added and removed on one branch took a row, which
   was deleted by hand.
 
+### Changed
+
+- **The `ai-tools-reftags` skill states which ids are retired.** An id
+  added on a branch and dropped before the branch merges is removed, an id
+  on the main line or in a release is retired, and a message that is only
+  reworded keeps its code. Before, the skill had every dropped id retired.
+
 ### Fixed
 
 - **`retire` refuses a reftag a file still cites.** Where a line outside
