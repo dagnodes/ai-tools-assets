@@ -21,6 +21,11 @@ follow [Semantic Versioning](https://semver.org/).
   outside a code span, where a scripted edit put it in place of the text its
   group held. A backreference meant as code takes backticks, as every literal
   does.
+- **`prose-check.py --wrap --tie-list FILE` reports a line that ends on a tie
+  word.** `tie-ending` names a line of a paragraph whose last word, an article,
+  a conjunction, a preposition or a wh-word, belongs to the line after it. FILE
+  holds the words, as `ai-tools-fill.el` of `ai-tools-assets-tools` does,
+  and a file without a whole list ends the run at 2.
 
 ### Changed
 
@@ -45,6 +50,8 @@ follow [Semantic Versioning](https://semver.org/).
   SIGKILL), the identity of a path (an inode, a descriptor, exact-or-ancestor
   matching), the state of a signature, the properties read from an input,
   and which value wins. A term inside a file name is not read as a claim.
+- **`--wrap` without `--tie-list` prints a line on stdout** saying that tie
+  endings were not checked, a clean run included. The exit status is as before.
 
 ### Fixed
 

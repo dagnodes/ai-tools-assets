@@ -24,6 +24,10 @@ SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "prose-check.py"
 GIT_LOCATION_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY")
 
 
+# The one line a clean `--wrap` run prints without a tie list.
+TIES_UNCHECKED = "prose-check: tie endings were not checked; --tie-list FILE names the file that holds the tie words"
+
+
 def case_id(name: str) -> str:
     return name.split(".", 1)[0]
 
@@ -56,7 +60,8 @@ class ProseCheckTestCase(unittest.TestCase):
 
     def assertSilent(self, name: str, *lines: str, options: tuple = ()) -> None:
         rc, out = self.run_check(*options, self.fixture(name, *lines))
-        self.assertEqual((rc, out), (0, ""), f"{case_id(name)}: expected no finding; rc {rc}, output: {out}")
+        clean = TIES_UNCHECKED if "--wrap" in options and "--tie-list" not in options else ""
+        self.assertEqual((rc, out), (0, clean), f"{case_id(name)}: expected no finding; rc {rc}, output: {out}")
 
     def assertOmits(self, check: str, out: str, description: str) -> None:
         self.assertNotIn(check, out, f"{description} -- reported {check}: {out}")
@@ -1271,6 +1276,136 @@ class WrapTest(ProseCheckTestCase):
         _, out = self.run_check("--wrap", self.fixture("skills/SKILL.md", "# Title", LONG_MD))
         self.assertIn("document-width [124>120]", out,
                       "TEST-PC-80-document-width-agent-over: the agent column is 120, not unlimited")
+
+
+class TieListTest(GitRepositoryTestCase):
+    """`--wrap --tie-list` over a list of invented words, so a case turns on the list and not on English."""
+
+    WORDS = ("zor", "vel", "mip", "tak", "ruv", "sen", "dol", "kef", "bur", "nim", "lop")
+    CHECK = "tie-ending"
+    # 118 characters: with the word before it the unit does not fit one line of either column.
+    WIDE = "`" + "relay-" * 19 + "ab`"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.ties = str(self.dir / "ties.el")
+        self.tie_file(" ".join(f'"{word}"' for word in self.WORDS))
+
+    def tie_file(self, words: str, closing: str = ")") -> None:
+        with open(self.ties, "w", encoding="utf-8") as handle:
+            handle.write(f"(defconst ai-tools-tie-words\n  '({words}{closing}\n  \"The words.\")\n")
+
+    def options(self) -> tuple:
+        return ("--wrap", "--tie-list", self.ties)
+
+    def test_a_break_inside_a_paragraph_is_reported(self) -> None:
+        self.assertCases([
+            (self.CHECK, "TEST-PC-296-tie-paragraph.md", "The relay starts vel", "job and logs it."),
+            (self.CHECK, "TEST-PC-297-tie-case-and-marks.md", "The relay starts Vel,", "a second job, and logs it."),
+            (self.CHECK, "TEST-PC-298-tie-list-item.md", "- The relay starts vel", "  job and logs it."),
+            (self.CHECK, "TEST-PC-299-tie-quote.md", "> The relay starts vel", "> job and logs it."),
+            (self.CHECK, "TEST-PC-300-tie-comment.sh", "KEY=1", "# The relay starts vel", "# job and logs it."),
+            (self.CHECK, "TEST-PC-301-tie-slashes.ts", "// The relay starts vel", "// job and logs it."),
+            (self.CHECK, "TEST-PC-302-tie-contract.sh", "# start_job <name> -- hands the relay vel",
+             "#   job of that name."),
+            # A fill leaves the word before a unit wider than the column, and the line still reads that way.
+            (self.CHECK, "TEST-PC-303-tie-wide-unit.md", "The relay starts", "vel", self.WIDE, "and logs it."),
+            (self.CHECK, "TEST-PC-304-tie-comment-span.sh", "# The relay runs `start vel`", "# and logs the job."),
+        ], [], options=self.options())
+
+    def test_a_break_that_is_not_a_paragraphs_is_silent(self) -> None:
+        self.assertCases([], [
+            ("TEST-PC-305-tie-last-line.md", "The relay logs", "the job it starts vel", "", "A job ends."),
+            ("TEST-PC-306-tie-last-comment.sh", "# The relay logs", "# the job it starts vel", "KEY=1"),
+            ("TEST-PC-307-tie-sentence-end.md", "The relay starts it, vel.", "A job ends."),
+            ("TEST-PC-308-tie-before-list.md", "The relay starts vel", "- a job", "- a second job"),
+            ("TEST-PC-309-tie-before-table.md", "The relay starts vel", "| job | state |", "|---|---|"),
+            ("TEST-PC-310-tie-before-fence.md", "The relay starts vel", "```sh", "start vel", "job", "```"),
+            ("TEST-PC-311-tie-heading.md", "# The relay starts vel", "The job is logged."),
+            ("TEST-PC-312-tie-hard-break.md", "The relay starts vel  ", "job and logs it."),
+            ("TEST-PC-313-tie-frontmatter.md", "---", "description: >", "  The relay starts vel", "  job and logs it.",
+             "---", "The job is logged."),
+            ("TEST-PC-314-tie-html-comment.md", "<!-- The relay", "starts vel", "job and logs it. -->", "",
+             "A job."),
+            ("TEST-PC-315-tie-indented-code.md", "A command:", "", "    start vel", "    job"),
+            ("TEST-PC-316-tie-in-open-span.md", "The relay runs `start vel", "job` and logs it."),
+            ("TEST-PC-317-tie-in-open-span.sh", "# The relay runs `start vel", "# job` and logs it."),
+            ("TEST-PC-318-tie-closed-span.md", "The relay runs `start vel`", "and logs the job."),
+            ("TEST-PC-319-tie-docstring.py", "def f():", '    """Start vel', '    job."""'),
+            ("TEST-PC-320-tie-directive.sh", "# shellcheck disable=SC2034  # read vel", "# job and logs it."),
+            ("TEST-PC-321-tie-field-line.sh", "# Values: vel", "# The relay starts one."),
+            ("TEST-PC-322-tie-columns.sh", "# start    a job of vel", "# stop     a job of mip"),
+            ("TEST-PC-323-tie-dash-list.sh", "# Commands.", "# start -- a job vel", "# drain -- a job mip"),
+            ("TEST-PC-324-tie-example.sh", "# The relay starts vel", "#     start job", "# and logs it."),
+            ("TEST-PC-325-tie-heredoc.sh", "cat <<'EOF'", "# The relay starts vel", "# job and logs it.", "EOF"),
+            ("TEST-PC-326-tie-comment-fence.sh", "# ```", "# start the relay vel", "# start a job", "# ```"),
+            ("TEST-PC-327-tie-man-page.8", "The relay starts vel", "job and logs it."),
+            ("TEST-PC-328-tie-marker.md", "The relay starts vel <!-- prose-check: ignore -->", "job and logs it."),
+        ], options=self.options())
+
+    def test_the_label_is_apart_from_the_width_labels(self) -> None:
+        name = self.fixture("TEST-PC-329-tie-label.md", "The relay starts vel", "job and logs it. " + LONG_MD)
+        _, out = self.run_check(*self.options(), name)
+        self.assertRegex(out, r"(?m)^\S+:1: tie-ending \[vel\]", "TEST-PC-329-tie-label: the tie has its own label")
+        self.assertRegex(out, r"(?m)^\S+:2: document-width \[", "TEST-PC-329-tie-label: beside the width label")
+        self.assertNotIn("not checked", out, "TEST-PC-329-tie-label: a run with a list does not print the notice")
+
+    def test_a_run_without_the_list_says_so_and_only_under_wrap(self) -> None:
+        name = self.fixture("TEST-PC-330-tie-notice.md", "The relay starts vel", "job and logs it.")
+        proc = subprocess.run([sys.executable, str(SCRIPT), "--wrap", name], cwd=str(self.dir), capture_output=True,
+                              text=True)
+        self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, TIES_UNCHECKED + "\n", ""),
+                         "TEST-PC-330-tie-notice: a clean run prints the notice on stdout alone")
+        for args in ((name,), ("--config-header", name), ("--config-header", "--wrap", name)):
+            self.assertEqual(self.run_check(*args), (0, ""), f"TEST-PC-331-tie-other-modes: {args} prints as before")
+        self.assertEqual(self.run_check("--print-width", "--wrap", name), (0, f"{name}\t79\tdocument"),
+                         "TEST-PC-331-tie-other-modes: --print-width prints one line per path")
+
+    def test_a_list_that_does_not_read_whole_refuses(self) -> None:
+        name = self.fixture("TEST-PC-332-tie-list.md", "There is nothing left to check.")
+        whole = " ".join(f'"{word}"' for word in self.WORDS)
+        for case, write in (
+                ("absent", lambda: os.unlink(self.ties)),
+                ("empty", lambda: Path(self.ties).write_text("")),
+                ("another-constant", lambda: Path(self.ties).write_text("(defconst relay-words '(\"vel\"))\n")),
+                ("nine-words", lambda: self.tie_file(" ".join(f'"{word}"' for word in self.WORDS[:9]))),
+                ("truncated", lambda: self.tie_file(whole, closing="")),
+                ("open-word", lambda: self.tie_file(whole + ' "lo')),
+                ("not-a-word", lambda: self.tie_file(whole + " relay")),
+                ("not-text", lambda: Path(self.ties).write_bytes(b"\xff\xfe(defconst"))):
+            with self.subTest(case):
+                self.tie_file(whole)
+                write()
+                rc, out = self.run_check(*self.options(), name)
+                self.assertEqual(rc, 2, f"TEST-PC-332-tie-list: {case} exited {rc}: {out}")
+                self.assertIn("cannot read the tie list", out, f"TEST-PC-332-tie-list: {case} names the list")
+                self.assertNotIn("nothing left", out, f"TEST-PC-332-tie-list: {case} stops before a path is checked")
+
+    def test_an_unreadable_path_does_not_stop_the_run(self) -> None:
+        name = self.fixture("TEST-PC-333-tie-path.md", "The relay starts vel", "job and logs it.")
+        _, out = self.run_check(*self.options(), "absent.md", name)
+        self.assertIn("cannot read absent.md", out, "TEST-PC-333-tie-path: a path that does not read is a message")
+        self.assertIn("tie-ending [vel]", out, "TEST-PC-333-tie-path: and the others are checked")
+
+    def test_the_option_belongs_to_wrap(self) -> None:
+        name = self.fixture("TEST-PC-334-tie-usage.md", "The relay starts a job.")
+        for args in ((), ("--config-header",), ("--wrap", "--config-header"), ("--wrap", "--print-width")):
+            rc, out = self.run_check(*args, "--tie-list", self.ties, name)
+            self.assertEqual(rc, 2, f"TEST-PC-334-tie-usage: {args} accepted a list it does not read: {out}")
+        self.commit("page.md", "The relay starts a job.\n")
+        for args in (("--kept",), ("--wrap", "--kept", "HEAD")):
+            rc, out = self.run_check("--tie-list", self.ties, *args, cwd=self.repo, env=self.env)
+            self.assertEqual(rc, 2, f"TEST-PC-334-tie-usage: {args} accepted a list it does not read: {out}")
+
+    def test_new_reads_both_sides_with_the_list(self) -> None:
+        self.commit("page.md", "The relay starts vel\njob and logs it.\n")
+        self.write("page.md", "A line before it.\n\nThe relay starts vel\njob and logs it.\n")
+        self.assertEqual(self.checker_output(*self.options(), "--new", "HEAD", "page.md"), "",
+                         "TEST-PC-335-tie-new: a break the revision held is not new")
+        self.write("page.md", "The relay starts vel\njob and logs it.\n\nThe relay ends mip\njob and logs it.\n")
+        added = self.checker_output(*self.options(), "--new", "HEAD", "page.md")
+        self.assertIn("tie-ending [mip]", added, "TEST-PC-336-tie-new-added: the break the tree added is")
+        self.assertNotIn("[vel]", added, "TEST-PC-336-tie-new-added: beside the one the revision held")
 
 
 if __name__ == "__main__":

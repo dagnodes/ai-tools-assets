@@ -25,8 +25,8 @@
 # Source files contribute their comments and docstrings, outside a shell heredoc's body, and Markdown and man pages
 # every line.
 #
-# The run exits 0 without a finding, 1 with one, and 2 where it did not check: a usage error, or git failing
-# under `--staged`, `--kept` or `--new`.
+# The run exits 0 without a finding, 1 with one, and 2 where it did not check: a usage error, git failing
+# under `--staged`, `--kept` or `--new`, or a `--tie-list` file without a whole list.
 #
 # The patterns match English, so they carry to any codebase.
 #
@@ -1838,9 +1838,9 @@ PATH_CHECKS = [
 #                      a reftag link's generated destination. A row or a fence is read past a
 #                      blockquote's `>` prefix.
 #
-# Where a line BREAKS is the formatter's to decide, not this checker's: a formatter fills a comment and a page
-# at the column `--print-width` names, so a report per break would prompt a reader about a line a tool rewrites in bulk.
-# What is measured here is the width alone.
+# Where a line BREAKS is the formatter's to decide: it fills a comment and a page at the column `--print-width` names.
+# These checks measure what a fill leaves, so each break they report is one a rewrite in bulk moves, or one a writer
+# rewords.
 #
 # `--config-header`: A CONFIG FILE'S HEADER IS READ IN A TERMINAL AND NEVER REFLOWED. An operator's config file --
 # a seeded header, a shipped template -- is read as-is, so its prose holds to a fixed width (72 columns, the RFC text
@@ -1954,6 +1954,171 @@ def document_line_findings(source, width):
                    f"wrap the line at {column} columns", stripped.strip())
 
 
+# `--tie-list FILE` adds a third line check to `--wrap`:
+#
+#   tie-ending         a line of a paragraph that ends on a tie word -- an article, a conjunction,
+#                      a preposition, a wh-word -- and that the paragraph continues on the next
+#                      line. The word belongs to what follows it, and a reader meets it alone.
+#
+# The words are the formatter's, and FILE is where it keeps them: the `ai-tools-tie-words` constant
+# of `ai-tools-fill.el` in ai-tools-assets-tools, read as that repository's Markdown filler reads it, so the set has one
+# home. A file without a whole list ends the run at 2 before a path is read, and a `--wrap` run without the option says
+# so on stdout, since either would otherwise read as a paragraph checked and found clean.
+#
+# A paragraph here is one a filler fills, so that a finding is a break a fill can move. A paragraph's last line ends
+# where the text does. A table, a fenced or indented block, a heading, a docstring, a list drawn in columns, a directive
+# and a config header's field line are left as written, and a break inside a code span is the span's. A tie word
+# before a unit wider than the column stays where it is through a fill and still reports: the line reads the same way,
+# and the fix is to reword it. Measured on ai-tools-base, 352 files: 216 findings before a fill at its pinned formatter,
+# 207 of them moved by it with none it moved unreported, and 9 left.
+TIE_LIST = re.compile(r"\(defconst ai-tools-tie-words\s*'\(((?:\s*\"[a-z]+\")+)\s*\)")
+TIE_LIST_WORDS = 10  # fewer is a list cut short, which would report a clean paragraph for want of a word
+TIES_UNCHECKED = "prose-check: tie endings were not checked; --tie-list FILE names the file that holds the tie words"
+
+
+def tie_words(path):
+    """The tie words the file at `path` holds. A file that does not read, or does not hold a whole
+    list, ends the run at 2."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            found = TIE_LIST.search(handle.read())
+        words = frozenset(re.findall(r'"([a-z]+)"', found.group(1))) if found else frozenset()
+        reason = "it does not hold a whole `ai-tools-tie-words` list"
+    except (OSError, UnicodeDecodeError) as exc:
+        words, reason = frozenset(), str(exc)
+    if len(words) < TIE_LIST_WORDS:
+        refuse(f"cannot read the tie list {path}", reason)
+    return words
+
+
+def is_tie(word, ties):
+    """True where a line may not end on `word`: a tie word, whatever punctuation follows it but
+    the mark that closes a sentence, which stays on the word and keeps it out of the list."""
+    return re.sub(r"[,;:)\"'`]+$", "", word).lower() in ties
+
+
+# A comment line a filler may fill, as its marker, the spaces after it and its text; and the text it leaves, which ends
+# the paragraph before it: a directive or a marker another tool reads, a contract or field line, a commented setting,
+# a lone token, a line holding a column of two spaces or more, one opening or closing a verbatim region, and a rule.
+COMMENT_TEXT = re.compile(r"^(\s*(?:#|//))( +)(\S.*)$")
+COMMENT_LEFT = re.compile(
+    r"(?:!|shellcheck\b|noqa\b|pylint:|type:|pragma\b|SPDX-|ref-index:|prose-check:"
+    r"|args:|stdout:|stderr:|returns?:|\$\d+\s|Values:|Defaults?:|[a-z_]\w*=|\S+$"
+    r"|.*[^\s.!?] {2,}\S|.*(?:<!\[CDATA\[|<pre\b|\]\]>|</pre>))", re.I)
+RULE_RUN = re.compile(r"[-=_*─━]{3,}")
+VERBATIM = re.compile(r"(<!\[CDATA\[|<pre\b)|(\]\]>|</pre>)", re.I)
+VERTICAL_RULE = re.compile(r"[|│┃║]")
+DASH_COLUMN = re.compile(r" -- ")
+SENTENCE_END = re.compile(r"[.:!?][\])\"'`]*\s*$")
+# The head of a doc comment's contract, `name <args> : text` or `name <args> -- text`, whose continuation lines hang
+# under it at one deeper indent.
+CONTRACT_HEAD = re.compile(r"[A-Za-z_]\S*(?: \S+)*? (?::|--) \S")
+
+
+def comment_paragraphs(lines):
+    """The paragraphs of one source file's `#` and `//` comments, each a list of (number, text).
+    `lines` is the file's (number, line, whether it is a comment line) in order."""
+    fenced, verbatim, run, runs, last = False, 0, [], [], None
+    for number, line, comment in lines:
+        match = COMMENT_TEXT.match(line.rstrip()) if comment else None
+        text = match.group(3) if match else ""
+        fence = bool(FENCE.match(text))
+        left = (not match or fenced or fence or verbatim or COMMENT_LEFT.match(text)
+                or RULE_RUN.search(BACKTICK_SPAN.sub(" ", text)))
+        if run and (left or number != last + 1 or match.group(1) != run[0][1]):
+            runs.append(run)
+            run = []
+        if not left and (run or len(match.group(2)) == 1):  # a deeper line does not open a paragraph
+            run.append((number, match.group(1), len(match.group(2)), text))
+        fenced ^= fence
+        for opens, _ in VERBATIM.findall(line):
+            verbatim = verbatim + 1 if opens else max(0, verbatim - 1)
+        last = number
+    for run in runs + ([run] if run else []):
+        deeper = {spaces for _, _, spaces, _ in run[1:]}
+        hangs = len(deeper) == 1 and CONTRACT_HEAD.match(run[0][3])
+        if (deeper <= {1} or hangs) and not is_drawn([" " * spaces + text for _, _, spaces, text in run]):
+            yield [(number, text) for number, _, _, text in run]
+
+
+def is_drawn(texts):
+    """True where two neighbouring lines hold a vertical rule at one column, or a ` -- ` column that
+    a line opening a sentence starts: a table or a list, whose breaks are placed."""
+    rules, dashes, opens = set(), set(), True
+    for text in texts:
+        verticals = {match.start() for match in VERTICAL_RULE.finditer(text)}
+        every = {match.start() for match in DASH_COLUMN.finditer(text)}
+        dash = every if opens else every & dashes
+        if verticals & rules or dash & dashes:
+            return True
+        rules, dashes, opens = verticals, dash, bool(SENTENCE_END.search(text))
+    return False
+
+
+# A document line that is a block of its own, or that a break is placed on: a thematic break or a setext underline,
+# an HTML declaration or an anchor, an alert line, and a line whose two trailing spaces are a hard break.
+DOCUMENT_BLOCK = re.compile(r"^\s*(?:(?:[-*_][ \t]*){3,}$|=+\s*$|<(?:!|\?|/?a\b)|\[![A-Z]+\]\s*$)|\S {2,}$")
+
+
+def document_paragraphs(lines):
+    """The paragraphs of one Markdown page, each a list of (number, text): a paragraph, a list item
+    with its continuation, and a quoted paragraph. `lines` is the page's (number, line) in order."""
+    state, in_comment, paragraph, quote, last = document_state(), False, [], "", None
+    for number, line in lines:
+        if last is not None and number != last + 1:  # the lines a commit adds have gaps the state never saw
+            state = document_state()
+            yield paragraph
+            paragraph = []
+        last = number
+        prose = document_prose(number, line, state) is not None and not state["front"]
+        in_comment, commented = (("-->" not in line, True) if in_comment or (prose and HTML_COMMENT_OPEN.match(line))
+                                 else (False, False))
+        match = QUOTE_PREFIX.match(line)
+        prefix = match.group(0) if match else ""
+        text = line[len(prefix):]
+        item = LIST_MARKER.match(text)
+        block = (not prose or commented or not text.strip() or DOCUMENT_TABLE.match(text)
+                 or DOCUMENT_HEADING.match(text) or DOCUMENT_BLOCK.search(text) or IGNORE_MARKER in line
+                 or (item and prefix))  # an item inside a quote is left as written
+        if block or item or prefix != quote:
+            yield paragraph
+            paragraph = []
+        if not block:
+            paragraph.append((number, text[item.end():] if item else text))
+        quote = prefix
+    yield paragraph
+
+
+def tie_findings(source, ties):
+    """A line of a paragraph that ends on a tie word and that the paragraph continues."""
+    by_path = {}
+    for path, number, line in source:
+        by_path.setdefault(path, []).append((number, line))
+    for path, lines in by_path.items():
+        if path == MESSAGE or path.endswith(MAN_PAGE):
+            continue
+        if is_prose_file(path):
+            paragraphs = document_paragraphs(lines)
+        else:
+            data, state, read = heredoc_lines((path, *entry) for entry in lines), None, []
+            for number, line in lines:
+                comment = state is None and bool(LINE_COMMENT.match(line)) and (path, number) not in data
+                if (path, number) not in data:
+                    _, state = source_prose(line, state)
+                read.append((number, line, comment))
+            paragraphs = comment_paragraphs(read)
+        raw = dict(lines)
+        for paragraph in paragraphs:
+            for index, (number, text) in enumerate(paragraph[:-1]):
+                # The Markdown filler moves a code span whole, so the last word of one is not a tie there.
+                words = BACKTICK_SPAN.sub(SPAN_PLACEHOLDER, text) if is_prose_file(path) else text
+                word = (words.split() or [""])[-1]
+                if (is_tie(word, ties) and IGNORE_MARKER not in raw[number]
+                        and not span_open(paragraph[:index + 1])):
+                    yield (path, number, "tie-ending", word,
+                           "carry the word to the next line, or reword where a fill leaves it", raw[number].strip())
+
+
 # `--print-width`: THE FORMATTER ASKS THE CHECKER FOR THE COLUMN. One line per path, `path<TAB>column<TAB>kind`,
 # so a formatter dispatches on the kind and fills at the column without holding a copy of the rule this file resolves.
 # `-` is the column where no line of the file is measured. The kinds, in the order they are decided:
@@ -2009,7 +2174,7 @@ def findings(source, checks, path_checks=()):
                 yield path, number, name, match.group(0), hint, sentence
 
 
-def selected_findings(source, checks, width, want_wrap):
+def selected_findings(source, checks, width, want_wrap, ties=None):
     """Yield every finding the selected checks report for one already-read source, in report order.
 
     One collector, not three loops, because `--new` runs the same selection twice:
@@ -2020,6 +2185,8 @@ def selected_findings(source, checks, width, want_wrap):
     if want_wrap:
         yield from comment_line_findings(source, width if width is not None else SOURCE_WIDTH)
         yield from document_line_findings(source, width)
+        if ties:
+            yield from tie_findings(source, ties)
 
 
 def main():
@@ -2040,6 +2207,9 @@ def main():
                         help="add the line checks: a source comment over --width columns, "
                              f"a Markdown line over {DOCUMENT_WIDTH} "
                              f"({AGENT_DOCUMENT_WIDTH} for an agent-facing page)")
+    parser.add_argument("--tie-list", metavar="FILE",
+                        help="with --wrap, report a line that ends on a tie word its paragraph continues "
+                             "after; FILE holds the words, as the formatter's ai-tools-fill.el does")
     parser.add_argument("--config-header", action="store_true",
                         help="read the paths as config-file headers: a line over --width "
                              "columns")
@@ -2066,6 +2236,10 @@ def main():
     _FORCE_WHOLE_FILE = args.force
     _BARE_PATH = path_pattern([root for root in args.path_roots.split(",") if root])
 
+    if args.tie_list is not None and (not args.wrap or args.kept is not None or args.config_header
+                                      or args.print_width):
+        parser.error("--tie-list applies to --wrap")
+
     if args.kept is not None:
         count = clauses = unstated = 0
         for path, number, losses, quote, layers in kept_findings(args.kept):
@@ -2088,6 +2262,8 @@ def main():
         parser.error("--new REVISION reads one or more paths")
     if args.new is not None and (args.config_header or args.print_width):
         parser.error("--new does not apply to --config-header or --print-width")
+
+    ties = tie_words(args.tie_list) if args.tie_list is not None else None
 
     if args.print_width:
         if not args.paths:
@@ -2127,12 +2303,12 @@ def main():
     # is dropped here, which covers every reading mode at once.
     source = [item for item in source if not unread_file(item[0])]
 
-    reported = selected_findings(source, checks, args.width, args.wrap)
+    reported = selected_findings(source, checks, args.width, args.wrap, ties)
     if args.new is not None:
         baseline = [item for item in revision_lines(args.paths, args.new)
                     if not unread_file(item[0])]
         reported = added_findings(
-            list(reported), selected_findings(baseline, checks, args.width, args.wrap))
+            list(reported), selected_findings(baseline, checks, args.width, args.wrap, ties))
 
     count = 0
     for path, number, name, token, hint, text in reported:
@@ -2146,6 +2322,8 @@ def main():
         else:
             print(f"\n{count} finding(s). See the ai-tools-technical-writing skill; "
                   f"mark a deliberate example with '{IGNORE_MARKER}'.")
+    if args.wrap and ties is None:
+        print(TIES_UNCHECKED)
     return 1 if count else 0
 
 
