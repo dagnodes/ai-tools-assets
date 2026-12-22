@@ -303,6 +303,51 @@ class NonProseRegionsTest(ProseCheckTestCase):
         ])
 
 
+class SubstitutionResidueTest(ProseCheckTestCase):
+    """A backreference token outside a code span, and each reported shape again in code."""
+
+    CHECK = "substitution-residue"
+
+    def test_a_token_in_prose_is_reported(self) -> None:
+        self.assertCases([
+            (self.CHECK, "TEST-PC-280-residue-after-bold.md", "**Done.**\\1next the relay starts a job."),
+            (self.CHECK, "TEST-PC-281-residue-body.md", "# The relay", "", "\\1", "", "It starts a job."),
+            (self.CHECK, "TEST-PC-282-residue-last.md", "The relay starts \\9 and logs its exit."),
+            (self.CHECK, "TEST-PC-283-residue-before-digit.md", "The relay reads \\12 files at a start."),
+            (self.CHECK, "TEST-PC-284-residue-table.md", "| Unit | State |", "|---|---|", "| relay | \\2 |"),
+            (self.CHECK, "TEST-PC-285-residue-comment.sh", "KEY=1", "# The relay starts\\1 job at a time."),
+            (self.CHECK, "TEST-PC-286-residue-docstring.py", "def f():", '    """Start \\3 of the relay."""'),
+            (self.CHECK, "TEST-PC-287-residue-man.8", ".SH NAME", "relay \\- \\1 starts a job"),
+        ], [])
+
+    def test_a_token_that_is_not_prose_is_silent(self) -> None:
+        self.assertCases([], [
+            ("TEST-PC-288-residue-spans.md", "The edit writes `**Done.**\\1next`, `\\1` and `\\9`."),
+            ("TEST-PC-289-residue-fence.md", "The edit:", "", "```sh", "**Done.**\\1next", "\\1", "\\9", "```"),
+            ("TEST-PC-290-residue-indented.md", "The edit:", "", "    s/(a)(b)/\\1/"),
+            ("TEST-PC-291-residue-marker.md", "**Done.**\\1next <!-- prose-check: ignore -->",
+             "\\1 and \\9 <!-- prose-check: ignore -->"),
+            ("TEST-PC-292-residue-code.sh", "relay=$(sed -E 's/(a)/\\1/' <<<\"$1\")"),
+            ("TEST-PC-293-residue-heredoc.sh", "cat <<'EOF'", "# The relay starts \\1 job.", "EOF"),
+            ("TEST-PC-294-residue-other-escapes.md", "The bytes are \\0 and \\n, and the path is C:\\relay."),
+        ])
+
+    def test_an_address_in_a_code_span_does_not_take_its_closing_backtick(self) -> None:
+        self.assertCases([
+            (self.CHECK, "TEST-PC-347-residue-after-url-span.md",
+             "Use `https://example.org` with **Done.**\\1next and `x`."),
+            (self.CHECK, "TEST-PC-348-residue-after-bare-url.md", "See https://example.org/a and **Done.**\\1next."),
+        ], [
+            ("TEST-PC-349-residue-span-after-url-span.md", "Use `https://example.org` with `\\1`."),
+            ("TEST-PC-350-residue-link.md", "See [the page](https://example.org/a_b.md) for `\\1`."),
+        ])
+
+    def test_a_commit_message_is_read(self) -> None:
+        rc, out = self.run_check("--message", self.fixture("TEST-PC-295-residue-message", "fix(relay): start \\1 job"))
+        self.assertEqual(rc, 1, f"TEST-PC-295-residue-message: {out}")
+        self.assertIn(self.CHECK, out, "TEST-PC-295-residue-message: a message is prose")
+
+
 class SuppressionTest(ProseCheckTestCase):
     def test_the_line_marker_and_a_quoted_span(self) -> None:
         self.assertCases([], [

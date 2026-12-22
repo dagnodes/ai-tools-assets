@@ -26,6 +26,10 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **An address in a code span no longer hides the prose after it.**
+  `prose-check.py` read the backtick that closes `` `https://…` `` as part
+  of the address, so the text up to the next code span was taken for code
+  and that span for prose.
 - **`retire` refuses a reftag a file still cites.** Where a line outside
   history cites a reftag that `ref-index.py retire` would record or drop,
   it prints a `still-cited` finding at each such line, exits 1, and leaves
@@ -48,6 +52,12 @@ follow [Semantic Versioning](https://semver.org/).
   `ref-index.py` ends the address at the `)` that closes the index row's
   link. Before, `where` did not find such a URI, and `retire` recorded it
   while the files still defined it.
+
+- **`prose-check.py` reports a backreference left by a substitution.**
+  `substitution-residue`, a default check, reports a token from `\1` to `\9`
+  outside a code span, where a scripted edit put it in place of the text its
+  group held. A backreference meant as code takes backticks, as every literal
+  does.
 
 ## [0.4.0] - 2026-12-03
 
