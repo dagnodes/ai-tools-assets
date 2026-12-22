@@ -487,8 +487,10 @@ class DefinitionalTest(ProseCheckTestCase):
             ("definitional", "TEST-PC-195-definitional.md", "A control the system can decline is not a control."),
             # The subject's noun opens ten words before the pivot, beyond the mirror check's window.
             ("definitional", "TEST-PC-196-definitional-far-subject.md",
-             "Exempts no cgroup, because a stop path the monitored system can put itself outside of is not a stop path."),
-            ("definitional", "TEST-PC-197-definitional-intensifier.md", "A check that cannot fail is not a real check."),
+             "Exempts no cgroup, because a stop path the monitored system can put itself outside of is not a stop "
+             "path."),
+            ("definitional", "TEST-PC-197-definitional-intensifier.md", "A check that cannot fail is not a real "
+                                                                        "check."),
         ], [
             # N13: the outcomes of a file-type test, where `directory` repeats from an earlier clause.
             ("TEST-PC-198-definitional-other-clause.sh", "#!/usr/bin/env bash",
@@ -606,6 +608,363 @@ class KeptTest(GitRepositoryTestCase):
         self.assertIn("dropped [g-x]", kept, "TEST-PC-39-kept-symbolic-changed: a symbolic mode changed in place")
 
 
+# (case, the sentence before, a rewrite that loses its claim, a rewrite that keeps it, the terms the finding names,
+# the words it quotes). Each pair is written for its case around a daemon that does not exist.
+KEPT_LOSSES = (
+    ("TEST-PC-233-named-controls",
+     "The relay starts each job in a unit that sets `RestrictNamespaces=yes` and `NoNewPrivileges`, and logs its exit.",
+     "The relay starts each job in a unit that isolates it, and logs its exit.",
+     "The relay logs the exit of each job it starts in a unit that sets `RestrictNamespaces=yes` and "
+     "`NoNewPrivileges`.",
+     ("restrictnamespaces", "nonewprivileges"), "`NoNewPrivileges`"),
+    ("TEST-PC-234-closed-channels",
+     "The spawner hands a job a clean environment without an inherited descriptor or a controlling terminal, and "
+     "waits.",
+     "The spawner hands a job what it needs, and waits.",
+     "A job the spawner waits for gets a clean environment, without a controlling terminal or an inherited descriptor.",
+     ("clean environment", "inherited descriptor", "controlling terminal"), "or a controlling terminal"),
+    ("TEST-PC-235-operation-behind-a-survivor",
+     "The writer holds the descriptor of the spool entry, and renames it through `/proc/self/fd` after a second stat.",
+     "The writer holds the descriptor of the spool entry, and renames it.",
+     "The writer renames the spool entry through `/proc/self/fd` after a second stat, by the descriptor it holds.",
+     ("/proc/self/fd",), "after a second stat"),
+    ("TEST-PC-236-matching-relation",
+     "The guard compares a mount with the reserved list, and a match is exact-or-ancestor.",
+     "The guard compares a mount with the reserved list, `/srv` and `/boot` among them.",
+     "The guard compares a mount with the reserved list by an exact-or-ancestor match.",
+     ("exact-or-ancestor",), "a match is exact-or-ancestor"),
+    ("TEST-PC-237-acl-entry",
+     "The importer asks for one `--x` ACL entry on the parent of the spool.",
+     "The importer asks for one entry on the parent of the spool.",
+     "On the parent of the spool the importer asks for one ACL entry, `--x`.",
+     ("--x", "acl"), "`--x` ACL"),
+    ("TEST-PC-238-limits-of-a-set",
+     "The labeller writes a reviewed set of types: the types of the spool, and each type a grant of the site policy "
+     "names.",
+     "The labeller writes a reviewed set of types.",
+     "The set of types the labeller writes is reviewed: each type a grant of the site policy names, and the types of "
+     "the spool.",
+     ("grant",), "the types of the spool, and each type a grant of the site policy names"),
+    ("TEST-PC-239-owner-and-mode",
+     "The courier returns a key file as `<owner>:<owner> 600` when a job ends.",
+     "The courier returns a key file to one account when a job ends.",
+     "When a job ends the courier returns a key file, `600` and `<owner>:<owner>`.",
+     ("<owner>:<owner>", "600"), "`<owner>:<owner> 600`"),
+    ("TEST-PC-240-directory-bits",
+     "The plugin directory is `root:relay`, setgid and sticky, so a job keeps its files there.",
+     "The plugin directory is shared, so a job keeps its files there.",
+     "A job keeps its files in the plugin directory, which is setgid, sticky and `root:relay`.",
+     ("root:relay", "setgid", "sticky"), "setgid and sticky"),
+    ("TEST-PC-241-reason",
+     "A guard ships with a unit test and a live test. The unit test is not sufficient, since a job can break the host "
+     "first.",
+     "A guard ships with a unit test and a live test.",
+     "A guard ships with a unit test and a live test, since a job can break the host first and the unit test is not "
+     "sufficient.",
+     ("sufficient",), "since a job can break the host first"),
+    ("TEST-PC-242-shape-tests",
+     "The sweeper removes a checkout that the calling owner holds and that has a `HEAD` in its `.git`.",
+     "The sweeper removes a checkout that reads as a clone.",
+     "A checkout is removed by the sweeper where the calling owner holds it and its `.git` has a `HEAD`.",
+     ("owner",), "the calling owner holds and that has a `HEAD` in its `.git`"),
+    ("TEST-PC-243-listed-steps",
+     "Leaving a share clears the default ACL, the write bit of the group, a stray execute bit and the setgid of a "
+     "directory.",
+     "Leaving a share reverses the steps of joining it.",
+     "Leaving a share clears the setgid of a directory, a stray execute bit, the write bit of the group and the "
+     "default ACL.",
+     ("acl", "write", "execute", "setgid"), "a stray execute bit"),
+    ("TEST-PC-244-signals-and-status",
+     "The watchdog ends a hung job with SIGTERM and then SIGKILL, and its caller reads 124.",
+     "The watchdog ends a hung job, and its caller reads a failure.",
+     "Its caller reads 124 where the watchdog ends a hung job, with SIGTERM and then SIGKILL.",
+     ("sigterm", "sigkill", "124"), "with SIGTERM and then SIGKILL"),
+    ("TEST-PC-245-extent-of-a-deadline",
+     "The watchdog ends a hung job. Its deadline covers buffered output, so a descendant that keeps the pipe open "
+     "ends too.",
+     "The watchdog ends a hung job.",
+     "The watchdog ends a hung job, and a descendant that keeps the pipe open, since its deadline covers buffered "
+     "output.",
+     ("deadline", "descendant"), "Its deadline covers buffered output"),
+    ("TEST-PC-246-bounded-read",
+     "The loader opens the stamp without following a symlink, takes a regular file of 1 KiB, and keeps the version "
+     "line.",
+     "The loader opens the stamp as data, and keeps the version line.",
+     "The loader keeps the version line of the stamp: a regular file of 1 KiB, which it opens without following a "
+     "symlink.",
+     ("symlink", "regular file"), "takes a regular file of 1 KiB"),
+    ("TEST-PC-247-exact-shape",
+     "The value is one word of digits and dots, never holding a slash, since it reaches a path.",
+     "The value takes a narrow shape, since it reaches a path and never a shell.",
+     "Since it reaches a path, the value is one word of digits and dots and never holds a slash.",
+     ("never",), "never holding a slash"),
+    ("TEST-PC-248-tests-of-trust",
+     "An entry is foreign where its directory is not root-owned, or an ACL lets another account write through the "
+     "mask.",
+     "An entry is foreign where another account could have placed it.",
+     "An entry whose directory is not root-owned is foreign, and so is one another account can write through the mask "
+     "of an ACL.",
+     ("root-owned", "acl", "write", "mask"), "write through the mask"),
+    ("TEST-PC-249-case-of-a-repeated-term",
+     "A receipt under an expired key is refused, a receipt that has itself expired is refused, and so is a file "
+     "holding a second signature.",
+     "A receipt under an expired key is refused.",
+     "A receipt under an expired key, a receipt that has itself expired and a file holding a second signature are "
+     "refused.",
+     ("expired", "signature"), "a receipt that has itself expired"),
+    ("TEST-PC-250-input-handling",
+     "The decoder copies a reply into a null-prototype object and reads its own properties alone.",
+     "The decoder copies a reply into the documented shape.",
+     "The decoder reads the own properties of a reply alone, and copies it into a null-prototype object.",
+     ("null-prototype", "own properties"), "a null-prototype object and reads its own properties alone"),
+    ("TEST-PC-251-which-value-wins",
+     "The site file loads first and the team file after it, so a team value is authoritative over a site value.",
+     "The site file and the team file load at start.",
+     "A team value is authoritative over a site value, since the site file loads first and the team file after it.",
+     ("authoritative",), "a team value is authoritative over a site value"),
+    ("TEST-PC-252-consequence-of-a-rule",
+     "A job started from a console inherits its proxy, and reaches the default endpoint whatever the job file names.",
+     "A job started from a console inherits its variables.",
+     "Whatever the job file names, a job started from a console inherits its proxy and reaches the default endpoint.",
+     ("endpoint",), "the default endpoint whatever the job file names"),
+    ("TEST-PC-253-reason-for-a-narrow-entry",
+     "The wrapper needs an allow entry for each command, because one entry for the wrapper would allow every argument.",
+     "The wrapper needs an allow entry.",
+     "Because one entry for the wrapper would allow every argument, it needs an allow entry for each command.",
+     ("allow",), "because one entry for the wrapper would allow every argument"),
+    ("TEST-PC-254-what-has-to-be-trusted",
+     "A site command runs only while its file and the directory of the file pass the trust predicate.",
+     "A site command runs as the site page states.",
+     "Only while its file and the directory of the file pass the trust predicate does a site command run.",
+     ("trust predicate", "only"), "its file and the directory of the file pass the trust predicate"),
+    ("TEST-PC-255-forms-of-an-option",
+     "The filter stops a `git push` with `--force`, `--force-with-lease` or `--force-if-includes`.",
+     "The filter stops a forced `git push`.",
+     "With `--force-if-includes`, `--force-with-lease` or `--force`, a `git push` is stopped by the filter.",
+     ("--force", "--force-with-lease", "--force-if-includes"), "`--force-with-lease`"),
+    ("TEST-PC-256-instruction-to-the-writer",
+     "<!-- State an invariant on this page: a page scoped to a path is absent until a file under the path is open. -->",
+     "<!-- The page of the relay. -->",
+     "<!-- A page scoped to a path is absent until a file under the path is open: state an invariant on this page. -->",
+     ("invariant",), "State an invariant on this page"),
+)
+
+
+class KeptLossTest(GitRepositoryTestCase):
+    """`--kept` over the boundary losses a per-hunk comparison of terms misses, or reports for another term alone."""
+
+    def losses(self, report: str) -> dict:
+        """The report as {path: [(the terms of one clause, its quoted words, its layer line)]}."""
+        found: dict = {}
+        for heads, quote, layers in re.findall(r"((?:^\S.*\] -- .*\n)+)    - (.*)\n    layer: (.*)", report, re.M):
+            path = re.match(r"(.*?):\d+: ", heads).group(1)
+            lost = re.search(r"\[-(.*)-\]", quote).group(1)
+            found.setdefault(path, []).append((re.findall(r": \w+ \[(.*?)\] --", heads), lost, layers))
+        return found
+
+    def test_each_loss_is_reported_as_itself_and_its_kept_form_is_silent(self) -> None:
+        for case, before, _, _, _, _ in KEPT_LOSSES:
+            for side in ("lost", "kept"):
+                self.write(f"{case}-{side}.md", before + "\n")
+        self.git("add", ".")
+        self.git("-c", "commit.gpgsign=false", "commit", "-qm", "before")
+        for case, _, lost, kept, _, _ in KEPT_LOSSES:
+            self.write(f"{case}-lost.md", lost + "\n")
+            self.write(f"{case}-kept.md", kept + "\n")
+        found = self.losses(self.checker_output("--kept", "HEAD"))
+        for case, _, _, _, terms, words in KEPT_LOSSES:
+            with self.subTest(case):
+                clauses = found.get(f"{case}-lost.md", [])
+                named = {term for names, _, _ in clauses for term in names}
+                self.assertEqual(sorted(named & set(terms)), sorted(terms),
+                                 f"{case}: the finding names each lost term; reported: {clauses}")
+                self.assertTrue(any(words in lost for _, lost, _ in clauses),
+                                f"{case}: the finding quotes the lost clause; reported: {clauses}")
+                self.assertEqual(found.get(f"{case}-kept.md", []), [], f"{case}: the claim survives in other words")
+
+    BEFORE = ("The relay starts a job under its own account.\n\n"
+              "The spool directory is sticky and setgid, so a job cannot unlink the entry of another.\n")
+    AFTER = "The relay starts a job under its own account.\n"
+    RULE = ("---\npaths:\n  - \"spool/**\"\n---\n\n# The spool\n\n"
+            "The spool directory is setgid and sticky, so a job cannot unlink an entry of another.\n")
+
+    def layer_after(self, *args: str, source: str = "CLAUDE.md") -> str:
+        clauses = self.losses(self.checker_output("--kept", *args)).get(source, [])
+        self.assertEqual(len(clauses), 1, f"the cut sentence is one clause: {clauses}")
+        return clauses[0][2]
+
+    def test_a_moved_fact_names_the_layer_it_is_read_at(self) -> None:
+        (self.repo / ".claude" / "rules").mkdir(parents=True)
+        self.commit("CLAUDE.md", self.BEFORE)
+        self.stage("CLAUDE.md", self.AFTER)
+        self.assertEqual(self.layer_after(), "always-loaded -> unknown",
+                         "TEST-PC-257-moved-nowhere: a fact no passage states has an unknown destination")
+        self.write(".claude/rules/spool.rule.md", self.RULE)
+        self.assertEqual(self.layer_after(), "always-loaded -> unknown",
+                         "TEST-PC-258-moved-unstaged: the index does not hold an untracked destination")
+        place = "always-loaded -> path-scoped (.claude/rules/spool.rule.md:8)"
+        self.assertEqual(self.layer_after("HEAD"), place,
+                         "TEST-PC-259-moved-worktree: the working tree holds it, untracked")
+        self.git("add", ".claude")
+        self.assertEqual(self.layer_after(), place, "TEST-PC-260-moved-index: and the index once it is staged")
+
+    def test_the_destination_is_read_at_the_compared_tip(self) -> None:
+        (self.repo / ".claude" / "rules").mkdir(parents=True)
+        self.commit(".claude/rules/spool.rule.md", self.RULE)
+        self.commit("CLAUDE.md", self.BEFORE)
+        self.commit("CLAUDE.md", self.AFTER)
+        self.git("rm", "-q", ".claude/rules/spool.rule.md")
+        for revisions in ("HEAD~1..HEAD", "HEAD~1...HEAD", "HEAD~1 HEAD", "HEAD~1..", "HEAD^!", "HEAD^-"):
+            with self.subTest(revisions):
+                self.assertEqual(self.layer_after(revisions),
+                                 "always-loaded -> path-scoped (.claude/rules/spool.rule.md:8)",
+                                 "TEST-PC-261-moved-revision: an unchanged file at the tip, gone from the tree since")
+
+    def test_the_destination_is_the_sentence_that_states_the_fact(self) -> None:
+        self.commit("CLAUDE.md", self.BEFORE)
+        self.write("CLAUDE.md", self.AFTER)
+        fact = self.BEFORE.split("\n\n")[1]
+        self.write("guide.md", "One job.\n\n" + fact + "\nThe spool directory is sticky and setgid.\n")
+        self.assertEqual(self.layer_after("HEAD"), "always-loaded -> document (guide.md:3)",
+                         "TEST-PC-344-destination-line: the sentence, not a neighbour read with it")
+        self.write("guide.md", "The spool directory is new.\n\nA sticky or setgid bit is rare.\n\n"
+                   "A job may unlink an entry.\n")
+        self.assertEqual(self.layer_after("HEAD"), "always-loaded -> unknown",
+                         "TEST-PC-346-destination-words: three sentences that share its words do not state it")
+
+    def test_the_layer_of_each_kind_of_file(self) -> None:
+        fact = "The spool directory is sticky and setgid, so a job cannot unlink the entry of another."
+        self.commit("guide.md", self.BEFORE)
+        self.write("guide.md", self.AFTER)
+        for name, text, layer in (
+                ("AGENTS.md", fact, "always-loaded"),
+                ("sub/AGENTS.md", fact, "path-scoped"),
+                (".claude/rules/always.md", "# Rule\n\n" + fact, "always-loaded"),
+                (".claude/rules/scoped.md", "---\npaths:\n  - a\n---\n\n" + fact, "path-scoped"),
+                ("skills/relay/SKILL.md", fact, "skill"),
+                ("docs/relay.md", fact, "document"),
+                ("relay.8", ".SH NAME\n" + fact, "man page"),
+                ("relay.sh", "#!/bin/sh\n# " + fact, "source comment")):
+            with self.subTest(name):
+                place = self.repo / name
+                place.parent.mkdir(parents=True, exist_ok=True)
+                place.write_text(text + "\n", encoding="utf-8")
+                self.assertRegex(self.layer_after("HEAD", source="guide.md"), rf"^document -> {layer} "
+                                                                              rf"\({re.escape(name)}:",
+                                 f"TEST-PC-262-layer: {name} is read as {layer}")
+                place.unlink()
+
+    def test_a_fact_the_file_still_states_is_not_lost(self) -> None:
+        self.commit("CLAUDE.md", self.BEFORE)
+        self.stage("CLAUDE.md", "The spool directory is setgid and sticky, so a job cannot unlink an entry of "
+                                "another.\n\n"
+                   "The relay starts a job under its own account.\n")
+        self.assertEqual(self.checker_output("--kept"), "",
+                         "TEST-PC-263-moved-within: a sentence moved within its file, a word of it changed")
+
+    def test_a_term_elsewhere_in_the_paragraph_does_not_cancel_a_loss(self) -> None:
+        kept = self.rewrite("The gate refuses a link. The gate checks the date of a stamp and refuses one from the "
+                            "future.\n",
+                            "The gate refuses a link. The gate checks the date of a stamp.\n")
+        self.assertIn("dropped [refuse]", kept, "TEST-PC-264-unrelated-survivor: the unchanged sentence is not a "
+                                                "carrier")
+
+        kept = self.rewrite("The gate refuses a stamp without a date. The gate checks the date of a stamp and refuses "
+                            "one from the future.\n",
+                            "The gate refuses a stamp without a date. The gate checks the date of a stamp.\n")
+        self.assertIn("dropped [refuse]", kept,
+                      "TEST-PC-338-unrelated-neighbour: nor is one that shares the words of the cut sentence")
+
+    def test_an_unchanged_sentence_keeps_a_claim_only_where_it_states_it_whole(self) -> None:
+        kept = self.rewrite("The spool is sticky, so a job cannot unlink an entry of another.\n\n"
+                            "A job starts in the spool, which is sticky, so it cannot unlink an entry of another.\n",
+                            "The spool is sticky, so a job cannot unlink an entry of another.\n\n"
+                            "A job starts in the spool.\n")
+        self.assertEqual(kept, "", f"TEST-PC-339-stated-twice: the reader of the file still has the claim: {kept}")
+        stated = "The relay starts a job of the spool. A guide only waits.\n\n"
+        kept = self.rewrite(stated + "The relay only starts a job of the spool.\n", stated + "The relay waits.\n")
+        self.assertIn("weakened [only]", kept,
+                      "TEST-PC-340-stated-in-part: the same words without the limit, which a neighbour holds")
+
+    def test_the_same_words_about_another_account_are_another_claim(self) -> None:
+        operator = "The operator cannot open the private archive of the site between two releases of the package.\n"
+        kept = self.rewrite(operator.replace("operator", "worker") + operator, operator)
+        self.assertIn("weakened [cannot]", kept,
+                      "TEST-PC-341-another-account: which account a limit binds is the claim")
+        kept = self.rewrite("The worker refuses the signed package before each release.\n"
+                            "The worker checks the signed package before each release.\nThe relay refuses a socket.\n",
+                            "The worker checks the signed package before each release.\nThe relay refuses a socket.\n")
+        self.assertIn("dropped [refuse]", kept, "TEST-PC-342-neighbours-term: a neighbour's term is not the sentence's")
+
+    def test_a_phrase_and_a_sentence_are_read_across_the_wrap(self) -> None:
+        kept = self.rewrite("The spawner hands a job an environment of two names and no controlling\nterminal at "
+                            "all.\n",
+                            "The spawner hands a job an environment of two names.\n")
+        self.assertIn("dropped [controlling terminal]", kept, "TEST-PC-265-wrapped-phrase: a phrase wraps")
+        kept = self.rewrite("The gate refuses a link the job made before\nthe relay starts.\n",
+                            "The gate refuses a link the job\nmade before the relay starts.\n")
+        self.assertEqual(kept, "", f"TEST-PC-266-reflow: a reflow is not a rewrite: {kept}")
+
+    def test_a_docstring_is_read_whole(self) -> None:
+        self.commit("relay.py", 'def f():\n    """Start a job.\n\n    The job does not hold a credential '
+                                'of its caller.\n    """\n')
+        self.stage("relay.py", 'def f():\n    """Start a job.\n    """\n')
+        self.assertIn("dropped [credential]", self.checker_output("--kept"),
+                      "TEST-PC-267-docstring: a hunk inside a docstring opens after its quotes")
+
+    def test_a_marked_line_still_states_its_claim(self) -> None:
+        kept = self.rewrite("The gate refuses a link. <!-- prose-check: ignore -->\n", "The gate runs.\n")
+        self.assertIn("dropped [refuse]", kept, "TEST-PC-268-marked-line: the marker silences a figure, not a claim")
+
+    def test_a_name_is_not_a_claim(self) -> None:
+        kept = self.rewrite("The relay loads `secret-names.sh`, `owner-only.sh` and lib/relabel.sh from its "
+                            "directory.\n",
+                            "The relay loads the files of its directory.\n")
+        self.assertEqual(kept, "", f"TEST-PC-269-name: a term inside a file name: {kept}")
+        kept = self.rewrite("The relay denies a job read/write on the spool.\n", "The relay starts a job on the "
+                                                                                 "spool.\n")
+        self.assertIn("dropped [write]", kept, "TEST-PC-270-slash: a slash between two words is prose")
+
+    def test_an_ordinary_verb_is_a_claim_where_the_clause_negates(self) -> None:
+        kept = self.rewrite("The page lists the jobs in order.\n", "The page has the jobs in order.\n")
+        self.assertEqual(kept, "", f"TEST-PC-271-verb-in-passing: {kept}")
+        kept = self.rewrite("The page does not list a job of another account.\n", "The page is one job to a row.\n")
+        self.assertIn("dropped [list]", kept, "TEST-PC-272-verb-negated: a negated operation is a claim")
+        kept = self.rewrite("A job may not read or write the spool.\n", "A job may not read the spool.\n")
+        self.assertIn("dropped [write]", kept, "TEST-PC-277-verb-cut-from-a-prohibition: the negation is outside the "
+                                               "cut")
+        kept = self.rewrite("A job may not read the public queue of another tenant of the host or write the spool.\n",
+                            "A job may not read the public queue of another tenant of the host.\n")
+        self.assertIn("dropped [write]", kept, "TEST-PC-343-long-prohibition: however long its first object is")
+
+    def test_an_access_a_mode_states_is_a_claim(self) -> None:
+        kept = self.rewrite("The spool is group-writable, and a job starts there.\n", "A job starts in the spool.\n")
+        self.assertIn("dropped [writable]", kept, "TEST-PC-279-writable: the adjective states who may write")
+
+    def test_an_opposite_is_a_term_of_its_own(self) -> None:
+        kept = self.rewrite("The relay reads the header as untrusted input.\n",
+                            "The relay reads the header as trusted input.\n")
+        self.assertIn("dropped [untrusted]", kept, "TEST-PC-273-opposite: `trusted` does not state `untrusted`")
+
+    def test_a_narrowed_plural(self) -> None:
+        kept = self.rewrite("The file does not carry any secrets of the site.\n",
+                            "The file does not carry the secret of the site.\n")
+        self.assertIn("narrowed [secrets -> secret]", kept, "TEST-PC-274-narrowed: a plural restated in the singular")
+
+    def test_a_folded_repetition_is_silent(self) -> None:
+        kept = self.rewrite("The gate refuses a link, and refuses a pipe.\n", "The gate refuses a link and a pipe.\n")
+        self.assertEqual(kept, "", f"TEST-PC-275-folded: one verb over two objects keeps both claims: {kept}")
+        kept = self.rewrite("The gate refuses a link, a pipe is refused, and so is a socket.\n",
+                            "The gate refuses a link, a pipe and a socket.\n")
+        self.assertEqual(kept, "", f"TEST-PC-278-folded-clause: a run that holds the repeated verb alone: {kept}")
+
+    def test_a_removed_line_that_opens_with_dashes(self) -> None:
+        self.commit("relay.sql", "/* The gate\n-- refuses a link the job made.\n*/\nselect 1;\n")
+        self.stage("relay.sql", "/* The gate\n*/\nselect 1;\n")
+        self.assertIn("dropped [refuse]", self.checker_output("--kept"),
+                      "TEST-PC-276-dashes: `---` inside a hunk is a removed line, not the file header")
+
+
 class StagedTest(GitRepositoryTestCase):
     def test_frontmatter_takes_its_own_lines_and_no_more(self) -> None:
         self.commit("doc.md", "The dir is 2750 and the file is 660, stripped with g-w.\n")
@@ -669,7 +1028,7 @@ class GitFailureTest(GitRepositoryTestCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.commit("doc.md", "The helper reads the list.\n")
+        self.commit("doc.md", "The helper refuses a link.\n")
 
     def assertRefuses(self, case: str, *args: str, **where) -> None:
         rc, out = self.run_check(*args, **{"cwd": self.repo, "env": self.env, **where})
@@ -703,6 +1062,16 @@ class GitFailureTest(GitRepositoryTestCase):
         self.assertEqual(rc, 2, f"TEST-PC-227-git-missing: a run without git exited {rc}: {out}")
         self.assertIn("cannot run git", out, "TEST-PC-227-git-missing: the message names git")
 
+    def test_a_tip_git_does_not_hold_whole_refuses(self) -> None:
+        self.commit("other.md", "The relay starts a job.\n")
+        self.stage("doc.md", "The helper runs.\n")
+        blob = subprocess.run(["git", "rev-parse", "HEAD:other.md"], cwd=str(self.repo), env=self.env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+        (self.repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+        rc, out = self.run_check("--kept", cwd=self.repo, env=self.env)
+        self.assertEqual(rc, 2, f"TEST-PC-232-missing-object: a destination git cannot read exited {rc}: {out}")
+        self.assertNotIn("finding(s)", out, "TEST-PC-232-missing-object: a refused run does not report")
+
     def test_an_empty_diff_is_clean(self) -> None:
         for args in (("--staged",), ("--kept",), ("--kept", "HEAD"), ("--new", "HEAD", "doc.md")):
             with self.subTest(args):
@@ -716,7 +1085,7 @@ class GitFailureTest(GitRepositoryTestCase):
                 self.git("config", key, "true")
                 self.assertIn("grants no access", self.checker_output("--staged"),
                               f"TEST-PC-229-staged-prefix: {key} leaves --staged without a path")
-                self.assertIn("dropped [read]", self.checker_output("--kept"),
+                self.assertIn("dropped [refuse]", self.checker_output("--kept"),
                               f"TEST-PC-230-kept-prefix: {key} leaves --kept without a path")
                 self.git("config", "--unset", key)
 

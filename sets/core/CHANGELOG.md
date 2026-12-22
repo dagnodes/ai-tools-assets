@@ -23,6 +23,23 @@ follow [Semantic Versioning](https://semver.org/).
   added on a branch and dropped before the branch merges is removed, an id
   on the main line or in a release is retired, and a message that is only
   reworded keeps its code. Before, the skill had every dropped id retired.
+- **`prose-check.py --kept` compares sentence by sentence.** It reports
+  a boundary term, a plural or a modal that the sentences replacing a removed
+  one do not restate. Before, it compared the terms of a whole hunk, so a term
+  standing anywhere in the hunk hid its loss from another sentence. A sentence
+  that was only wrapped or moved within its file no longer reports.
+- **A `--kept` finding quotes what went and where it is stated now.** Each
+  carries the line of the old side, the lost words marked `[-...-]` in their
+  sentence, and a `layer` line, such
+  as `always-loaded -> path-scoped (<path>:<line>)`, or `unknown` where no
+  passage of the compared side states the fact. A caller that reads the report
+  finds the line number after the path, and the closing line counts findings
+  and clauses.
+- **`--kept` knows more of a security boundary.** Its terms take
+  in the isolation of a process (`NoNewPrivileges`, a controlling terminal,
+  SIGKILL), the identity of a path (an inode, a descriptor, exact-or-ancestor
+  matching), the state of a signature, the properties read from an input,
+  and which value wins. A term inside a file name is not read as a claim.
 
 ### Fixed
 
