@@ -225,8 +225,9 @@ TABLE_ROW = re.compile(r"^\s*\|")
 HEADING = re.compile(r"^(#{1,6})\s")
 COMMENT_LINE = re.compile(r"^\s*(#|//|/\*|\*|--|;|<!--|\"\"\")")
 BASH_FUNCTION = re.compile(r"^\s*(?:function\s+)?[A-Za-z_][\w-]*\s*\(\)\s*\{?\s*$|^\s*function\s+\w+")
-# An index or retired-file row: the id, the reftag (linked or bare), then the remaining cells.
-INDEX_ROW = re.compile(r"^\|\s*(" + LOWER_ID + r")\s*\|\s*(?:\[([^\]]+)\]\([^)]*\)|(\S+))\s*\|(.*)\|\s*$")
+# An index or retired-file row: the id, the reftag (linked or bare), then the remaining cells. The
+# link ends at the `)` that closes its cell, since a URI's address may hold one of its own.
+INDEX_ROW = re.compile(r"^\|\s*(" + LOWER_ID + r")\s*\|\s*(?:\[([^\]]+)\]\(.*?\)|(\S+))\s*\|(.*)\|\s*$")
 # A cell splits on an UNESCAPED pipe. A name may hold one -- a message naming an option set reads
 # `--scope minimal|full` -- and a raw pipe there would open a column, so it is written `\|` and
 # read back plain. A row therefore carries one cell per column whatever its values say.
