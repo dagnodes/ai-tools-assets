@@ -16,6 +16,11 @@ follow [Semantic Versioning](https://semver.org/).
   read, or is not a whole index, exits 2 and leaves the retired file as it
   was. Before, a code added and removed on one branch took a row, which
   was deleted by hand.
+- **`prose-check.py` reports a backreference left by a substitution.**
+  `substitution-residue`, a default check, reports a token from `\1` to `\9`
+  outside a code span, where a scripted edit put it in place of the text its
+  group held. A backreference meant as code takes backticks, as every literal
+  does.
 
 ### Changed
 
@@ -79,12 +84,6 @@ follow [Semantic Versioning](https://semver.org/).
   a file.
   `--new` beside `--config-header` or `--print-width`, which dropped
   the revision without a word, is a usage error.
-
-- **`prose-check.py` reports a backreference left by a substitution.**
-  `substitution-residue`, a default check, reports a token from `\1` to `\9`
-  outside a code span, where a scripted edit put it in place of the text its
-  group held. A backreference meant as code takes backticks, as every literal
-  does.
 
 ## [0.4.0] - 2026-12-03
 
