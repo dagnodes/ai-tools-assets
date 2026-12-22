@@ -343,6 +343,20 @@ class GenerateTest(RefIndexCase):
         self.assertIn("| system bootstrap: unknown scope (--scope minimal\\|full) |",
                       self.read("pipe-retired.md"))
 
+    def test_address_holding_a_parenthesis_round_trips_through_generate_where_and_retire(self):
+        # Read as ending at its first `)`, the address leaves the whole link standing as the row's
+        # reftag, so `where` does not find it and `retire` records a URI the files still define.
+        self.fixture("docs/uri.md", '[URI-Q4Q6]: https://example.invalid/a_(b) "The spec"')
+        self.run_ri("generate", "docs/uri.md", "--out", "uri-index.md")
+        self.assertLine("| q4q6 | [URI-Q4Q6](https://example.invalid/a_(b)) | The spec "
+                        "| docs/uri.md |  |  |", self.read("uri-index.md"))
+        rc, out = self.run_ri("where", "URI-Q4Q6", "--index", "uri-index.md")
+        self.assertLine("docs/uri.md:1 (1 lines) The spec", out)
+        rc, out = self.run_ri("retire", "docs/uri.md", "--index", "uri-index.md",
+                              "--retired", "uri-retired.md")
+        self.assertEqual((rc, out), (0, ""))
+        self.assertFalse((self.root / "uri-retired.md").exists())
+
     def test_tree_without_reftags_is_a_valid_index(self):
         self.fixture("empty.md")
         rc, out = self.run_ri("generate", "empty.md")

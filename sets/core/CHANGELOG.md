@@ -7,6 +7,13 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A URI whose address holds a parenthesis is read back from the index.**
+  `ref-index.py` ends the address at the `)` that closes the index row's
+  link. Before, `where` did not find such a URI, and `retire` recorded it
+  while the files still defined it.
+
 ## [0.4.0] - 2026-12-03
 
 ### Changed
