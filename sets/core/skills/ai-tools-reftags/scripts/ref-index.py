@@ -96,7 +96,9 @@
 #   retire FILE... --index --retired  append to the retired file each index row whose reftag
 #        [--release VERSION]        the files no longer define, dated and stamped with the
 #                                   release given; run before `generate`, which is stateless
-#                                   and would drop the row without a trace
+#                                   and would drop the row without a trace; exit 2 when a file
+#                                   it reads could not be read, before it writes, since that
+#                                   file may hold the definition
 #   kinds                           the registry: each kind and code family, its reftag form,
 #                                   and what it names, so a writer picks one without reading
 #                                   this file
@@ -340,8 +342,9 @@ def id_of(reftag):
 def read_lines(path):
     """The lines of `path`, or None with a message on stderr when it cannot be read.
 
-    A path that cannot be read is recorded in `_unread_paths`, which `check` reads for its exit
-    status: a scan skips the file, so a clean report would otherwise cover less than was asked.
+    A path that cannot be read is recorded in `_unread_paths`, which `check` and `retire` read for
+    their exit status: a scan skips the file, so a clean report would otherwise cover less than was
+    asked, and a reftag the file defines would read as gone.
     """
     try:
         with open(path, errors="ignore") as handle:
@@ -698,14 +701,22 @@ def command_retire(args):
     Reads the committed index rather than the tree's last state, so it runs before `generate`
     rewrites the index; a row already retired is left as it is, and the file is created with
     its header on the first retirement.
+
+    The whole run is decided before the write, and each retirement is announced after it. A file
+    that could not be read refuses the run: a source file may hold the definition, and the retired
+    file may already list the reftag.
     """
     entries = read_index(args.index)
     if entries is None:
         return 2
     targets = scan(args.paths)[0]
     retired = read_retired(args.retired)
+    if _unread_paths:
+        print(f"ref-index: {len(_unread_paths)} file(s) could not be read, so no reftag is retired; "
+              f"make each one readable, and leave out only a file that was deleted", file=sys.stderr)
+        return 2
     today = datetime.date.today().isoformat()
-    rows = []
+    rows, announced = [], []
     for reftag, cells in entries.items():
         if reftag in targets or reftag in retired:
             continue
@@ -714,12 +725,17 @@ def command_retire(args):
         # takes an empty one.
         body = [escape_cell(value) for value in cells[1:]] + [""] * (4 - len(cells[1:]))
         rows.append(f"| {cells[0]} | {reftag} | {' | '.join(body[:4])} | {today} | {args.release} |")
-        print(f"retired {reftag} ({cells[1]}) from {cells[2]}")
-    if not rows:
-        return 0
-    text = "" if os.path.exists(args.retired) else RETIRED_HEADER
-    with open(args.retired, "a") as handle:
-        handle.write(text + "".join(row + "\n" for row in rows))
+        announced.append(f"retired {reftag} ({cells[1]}) from {cells[2]}")
+    if rows:
+        text = "" if os.path.exists(args.retired) else RETIRED_HEADER
+        try:
+            with open(args.retired, "a") as handle:
+                handle.write(text + "".join(row + "\n" for row in rows))
+        except OSError as exc:
+            print(f"ref-index: cannot write {args.retired}: {exc}", file=sys.stderr)
+            return 2
+    for line in announced:
+        print(line)
     return 0
 
 
