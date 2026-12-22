@@ -664,6 +664,74 @@ class NewTest(GitRepositoryTestCase):
         self.assertNotEqual(rc, 0, "TEST-PC-39f-new-needs-paths: --new with no path was accepted")
 
 
+class GitFailureTest(GitRepositoryTestCase):
+    """A git that fails ends the run at 2 with its diagnostic, where an empty diff exits 0."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.commit("doc.md", "The helper reads the list.\n")
+
+    def assertRefuses(self, case: str, *args: str, **where) -> None:
+        rc, out = self.run_check(*args, **{"cwd": self.repo, "env": self.env, **where})
+        self.assertEqual(rc, 2, f"{case}: a failed git read exited {rc}: {out}")
+        self.assertIn("fatal:", out, f"{case}: the diagnostic is git's own")
+        self.assertNotIn("finding(s)", out, f"{case}: a refused run does not report")
+
+    def test_a_failed_diff_refuses(self) -> None:
+        outside = self.dir / "outside"
+        outside.mkdir()
+        env = {**self.env, "GIT_CEILING_DIRECTORIES": str(self.dir)}
+        self.assertRefuses("TEST-PC-221-staged-outside-a-repository", "--staged", cwd=outside, env=env)
+        self.assertRefuses("TEST-PC-222-kept-outside-a-repository", "--kept", "HEAD", cwd=outside, env=env)
+        self.assertRefuses("TEST-PC-223-kept-invalid-revision", "--kept", "no-such-revision")
+        self.assertRefuses("TEST-PC-224-kept-invalid-range", "--kept", "HEAD..no-such-revision")
+
+    def test_an_invalid_revision_is_not_one_without_the_file(self) -> None:
+        self.write("fresh.md", "The helper grants no access.\n")
+        self.assertRefuses("TEST-PC-225-new-invalid-revision", "--new", "no-such-revision", "fresh.md")
+        rc, out = self.run_check("--new", "HEAD", "fresh.md", cwd=self.repo, env=self.env)
+        self.assertEqual(rc, 1, f"TEST-PC-226-new-added-file: a file a valid revision lacks is read: {out}")
+        self.assertIn("grants no access", out, "TEST-PC-226-new-added-file: and reports every finding in it")
+
+    def test_a_mode_that_does_not_compare_refuses_a_revision(self) -> None:
+        for mode in ("--config-header", "--print-width"):
+            rc, out = self.run_check("--new", "HEAD", mode, "doc.md", cwd=self.repo, env=self.env)
+            self.assertEqual(rc, 2, f"TEST-PC-345-new-other-modes: {mode} dropped the revision unread: {out}")
+
+    def test_git_that_cannot_run_refuses(self) -> None:
+        rc, out = self.run_check("--staged", cwd=self.repo, env={**self.env, "PATH": str(self.dir)})
+        self.assertEqual(rc, 2, f"TEST-PC-227-git-missing: a run without git exited {rc}: {out}")
+        self.assertIn("cannot run git", out, "TEST-PC-227-git-missing: the message names git")
+
+    def test_an_empty_diff_is_clean(self) -> None:
+        for args in (("--staged",), ("--kept",), ("--kept", "HEAD"), ("--new", "HEAD", "doc.md")):
+            with self.subTest(args):
+                rc, out = self.run_check(*args, cwd=self.repo, env=self.env)
+                self.assertEqual((rc, out), (0, ""), "TEST-PC-228-git-empty-diff: an unchanged tree is clean")
+
+    def test_a_configured_prefix_does_not_hide_the_diff(self) -> None:
+        self.stage("doc.md", "The helper grants no access.\n")
+        for key in ("diff.mnemonicPrefix", "diff.noprefix"):
+            with self.subTest(key):
+                self.git("config", key, "true")
+                self.assertIn("grants no access", self.checker_output("--staged"),
+                              f"TEST-PC-229-staged-prefix: {key} leaves --staged without a path")
+                self.assertIn("dropped [read]", self.checker_output("--kept"),
+                              f"TEST-PC-230-kept-prefix: {key} leaves --kept without a path")
+                self.git("config", "--unset", key)
+
+    def test_a_path_that_holds_a_space(self) -> None:
+        self.stage("the relay.md", "The helper grants no access.\n")
+        self.assertIn("the relay.md:1: fronted-quantifier", self.checker_output("--staged"),
+                      "TEST-PC-337-staged-space: a page whose name holds a space is read as a page")
+
+    def test_a_path_from_a_subdirectory(self) -> None:
+        (self.repo / "sub").mkdir()
+        self.commit("sub/page.md", "The helper grants no access.\n")
+        rc, out = self.run_check("--new", "HEAD", "page.md", cwd=self.repo / "sub", env=self.env)
+        self.assertEqual((rc, out), (0, ""), "TEST-PC-231-new-subdirectory: a path resolves from the directory")
+
+
 class ConfigHeaderTest(ProseCheckTestCase):
     def test_the_width_rule_and_its_exemptions(self) -> None:
         long = "# " + "x" * 75

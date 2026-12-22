@@ -85,6 +85,9 @@ and reports zero findings for a file whose body the run never read — and zero 
 for such a copy, `--source` for the reverse. A shell heredoc's body is data the file writes, a fixture or a seeded
 header, so its lines are not read.
 
+**The exit status is 0 without a finding, 1 with one, and 2 for a run that did not check**: a usage error, or git
+failing to read the diff or the revision under `--staged`, `--kept` or `--new`, reported with git's own diagnostic.
+
 **`--new <revision>` reports only what the paths add**, so a pre-existing finding does not mask a new one. It is
 the sibling of `--kept`: that one asks whether a rewrite kept the claim, this one asks what the rewrite introduced. It
 composes with `--all` and `--wrap`.
