@@ -73,7 +73,8 @@
 # the tool is the defect".
 #
 # A reftag that leaves the tree is RETIRED, never freed: `retire` moves each index row whose
-# target is gone into a second file, with the date, and `new` draws against that file too. A
+# target is gone into a second file, with the date, and `new` draws against that file too. One that
+# leaves on the branch that added it is DROPPED, which `retire` decides from a baseline index. A
 # message code lands in a durable audit trail, so an id re-minted for another situation would
 # make an old journal line resolve to the wrong one. `check --retired` reports a retired reftag
 # defined again as `resurrected`, and a citation of one as `retired`, except in HISTORY: a released
@@ -95,12 +96,16 @@
 #                                   written elsewhere is then compared with the committed one.
 #   retire FILE... --index --retired  append to the retired file each index row whose reftag
 #        [--release VERSION]        the files no longer define, dated and stamped with the
-#                                   release given; run before `generate`, which is stateless
-#                                   and would drop the row without a trace. It exits before it
-#                                   writes: 1 when a line outside history cites a reftag the
-#                                   files no longer define, naming each such line, and 2 when
+#        [--baseline PATH]          release given; run before `generate`, which is stateless
+#                                   and would drop the row without a trace. `--baseline` names
+#                                   an earlier index, as the main line holds it: a reftag that
+#                                   index lacks never left the branch that added it, so it is
+#                                   dropped by name and does not take a row. It exits before it
+#                                   writes: 1 when a line outside history cites a reftag it
+#                                   would record or drop, naming each such line, and 2 when
 #                                   a file it reads could not be read, since that file may hold
-#                                   the definition
+#                                   the definition, or the baseline is not a whole index. A write
+#                                   that fails exits 2 as well, and names the file
 #   kinds                           the registry: each kind and code family, its reftag form,
 #                                   and what it names, so a writer picks one without reading
 #                                   this file
@@ -263,6 +268,11 @@ cannot fix -- a message code's name is a runtime string, and rewording one is a 
 |---|---|---|---|---|---|
 """
 
+# The table head that ends INDEX_HEADER, and the cells `index_entry` reads from a row under it: one
+# for each column but the reftag's.
+INDEX_TABLE_HEAD = INDEX_HEADER.splitlines()[-2:]
+INDEX_ENTRY_CELLS = INDEX_TABLE_HEAD[0].count("|") - 2
+
 RETIRED_HEADER = """# Retired cross-references
 
 Written by `ref-index.py retire`: each row is a reftag the index held and the tree no longer
@@ -341,8 +351,8 @@ def id_of(reftag):
     return reftag.rsplit("-", 1)[1].lower()
 
 
-def read_lines(path):
-    """The lines of `path`, or None with a message on stderr when it cannot be read.
+def read_text(path):
+    """The text of `path`, or None with a message on stderr when it cannot be read.
 
     A path that cannot be read is recorded in `_unread_paths`, which `check` and `retire` read for
     their exit status: a scan skips the file, so a clean report would otherwise cover less than was
@@ -350,11 +360,17 @@ def read_lines(path):
     """
     try:
         with open(path, errors="ignore") as handle:
-            return handle.read().splitlines()
+            return handle.read()
     except OSError as exc:
         print(f"ref-index: cannot read {path}: {exc}", file=sys.stderr)
         _unread_paths.add(path)
         return None
+
+
+def read_lines(path):
+    """The lines of `path`, or None when `read_text` cannot read it."""
+    text = read_text(path)
+    return None if text is None else text.splitlines()
 
 
 def ignored_file(lines):
@@ -657,18 +673,47 @@ def unescape_cell(value):
     return value.replace(r"\|", "|")
 
 
+def index_entry(line):
+    """(reftag, (id, name, file, cited by, ...)) from a row of an index or a retired file: the
+    cells after the reftag, in order, so a retired row carries its date and release last. None for
+    any other line."""
+    row = INDEX_ROW.match(line)
+    if row is None:
+        return None
+    cells = [unescape_cell(part.strip()) for part in CELL.split(row.group(4))]
+    return row.group(2) or row.group(3), (row.group(1), *cells)
+
+
 def read_index(path):
-    """{reftag: (id, name, file, cited by, ...)} from an index or a retired file: the row's cells
-    after the reftag, in order, so a retired row carries its date last. None when unreadable."""
+    """{reftag: (id, name, file, cited by, ...)} from an index or a retired file, any line that is
+    not a row skipped. None when unreadable."""
     lines = read_lines(path)
     if lines is None:
         return None
-    entries = {}
-    for row in map(INDEX_ROW.match, lines):
-        if row:
-            cells = [unescape_cell(part.strip()) for part in CELL.split(row.group(4))]
-            entries[row.group(2) or row.group(3)] = (row.group(1), *cells)
-    return entries
+    return dict(entry for entry in map(index_entry, lines) if entry)
+
+
+def read_baseline(path):
+    """The reftags a baseline index holds, or None with a message on stderr when it is not whole.
+
+    `retire` drops a reftag the baseline lacks without a row, so a file that lost rows would lose
+    each one's id. The file therefore reads as `generate` writes it: the table head, then rows
+    alone, each with a cell for every column, the last one ended by its newline. A file cut between
+    two rows is a well-formed shorter index and passes, so `retire` names each reftag it drops.
+    """
+    text = read_text(path)
+    if text is None:
+        return None
+    lines = text.splitlines()
+    head = next((number for number in range(len(lines))
+                 if lines[number:number + 2] == INDEX_TABLE_HEAD), None)
+    entries = [] if head is None else [index_entry(line) for line in lines[head + 2:]]
+    if (head is None or not text.endswith("\n")
+            or any(entry is None or len(entry[1]) != INDEX_ENTRY_CELLS for entry in entries)):
+        print(f"ref-index: {path} is not a whole index, so no reftag is retired; give --baseline "
+              f"a file as `generate` writes it", file=sys.stderr)
+        return None
+    return {reftag for reftag, _ in entries}
 
 
 def read_retired(path):
@@ -714,10 +759,18 @@ def command_retire(args):
     that could not be read refuses the run: a source file may hold the definition, and the retired
     file may already list the reftag. So does a reftag that leaves while a line outside history
     cites it: the citation may be the definition itself, in a form the scan reads as a citation.
+
+    Given a baseline index, a reftag it lacks was added since the baseline and is dropped: it is
+    announced and does not take a row.
     """
     entries = read_index(args.index)
     if entries is None:
         return 2
+    baseline = None
+    if args.baseline is not None:
+        baseline = read_baseline(args.baseline)
+        if baseline is None:
+            return 2
     targets, _, references, _ = scan(args.paths)
     retired = read_retired(args.retired)
     leaving = {reftag: cells for reftag, cells in entries.items()
@@ -745,6 +798,10 @@ def command_retire(args):
     today = datetime.date.today().isoformat()
     rows, announced = [], []
     for reftag, cells in leaving.items():
+        if baseline is not None and reftag not in baseline:
+            announced.append(f"dropped {reftag} ({cells[1]}) from {cells[2]}: {args.baseline} does "
+                             f"not hold it")
+            continue
         # The index row's cells after the id, restored to the index's column count and re-escaped
         # for the row they are written into; a row from an older index without the emitter column
         # takes an empty one.
@@ -1028,6 +1085,9 @@ def main():
                         help="the retired-reftag file, created on the first retirement")
     retire.add_argument("--release", metavar="VERSION", default="",
                         help="the release the tree is at, recorded on each row (default: empty)")
+    retire.add_argument("--baseline", metavar="PATH",
+                        help="an earlier index: a reftag it does not hold is dropped without a row "
+                             "(default: each reftag takes a row)")
     retire.set_defaults(run=command_retire)
 
     kinds = commands.add_parser("kinds", help="print the kinds and code families, with what "
