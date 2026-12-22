@@ -101,6 +101,13 @@ class RefIndexCase(unittest.TestCase):
             "tests/s.sh", 'out="$(chown_path /x 2>&1)"',
             'assert_msg MSG-M3N4 "${out}" "refuses a path outside the allowlist"')
 
+    def drop_code_citations(self):
+        """Rewrite the files citing src/s.sh's reftags without the citations, as a change that
+        removes the script does."""
+        self.fixture("src/t.sh", "# The refusal is driven in the unit test.")
+        self.fixture("docs/code.md", '[URI-O5P6]: https://example.invalid/spec "The spec"', "",
+                     "The spec [URI-O5P6](https://example.invalid/spec).")
+
     def write_index(self):
         self.write_section_targets()
         self.write_code_targets()
@@ -413,6 +420,7 @@ class RetireTest(RefIndexCase):
     def setUp(self):
         super().setUp()
         self.write_index()
+        self.drop_code_citations()
         # Drawn before the run so a run crossing midnight is not misread.
         self.today = datetime.date.today().isoformat()
         self.rc, self.out = self.run_ri(*self.RETIRE_ARGS, "--release", "0.16.0")
@@ -474,6 +482,45 @@ class RetireRefusalTest(RefIndexCase):
     def assertNotAnnounced(self, out):
         self.assertNotRegex(out, re.compile(r"^(retired|dropped) ", re.M))
 
+    def assertBlocked(self, *sites, files):
+        """`retire` over `files` refuses, reporting a citation at each `(site, reftag)` alone."""
+        out = self.assertRefuses(1, *files)
+        self.assertEqual(re.findall(r"^(\S+:[0-9]+): still-cited \[(\S+)\] ", out, re.M),
+                         list(sites))
+
+    def test_reftag_other_files_still_cite_refuses(self):
+        # The shared fixture with src/s.sh gone and the files citing it as they were.
+        self.write_index()
+        self.assertBlocked(("src/t.sh:1", "MSG-M3N4"), ("src/t.sh:1", "FN-K1L2"),
+                           ("docs/code.md:1", "FN-K1L2"), ("docs/code.md:1", "MSG-M3N4"),
+                           ("tests/s.sh:2", "MSG-M3N4"),
+                           files=("docs/a.md", "docs/b.md", "src/t.sh", "docs/code.md",
+                                  "tests/s.sh"))
+
+    def test_message_that_opens_with_an_expansion_refuses_at_its_own_emit_call(self):
+        # The emit call is still there and no longer reads as a definition, so without the refusal
+        # a code the program goes on printing is retired.
+        self.fixture("src/gone.sh", 'die MSG-G2N3 "${name}: no longer emitted"')
+        self.assertBlocked(("src/gone.sh:1", "MSG-G2N3"), files=("src/gone.sh", "src/kept.sh"))
+
+    def test_one_cited_reftag_refuses_the_batch(self):
+        # MSG-G2N3 is eligible and MSG-K4P5 is cited; the run without the citation records both.
+        self.fixture("docs/notes.md", "The refusal MSG-K4P5 names the path.")
+        self.assertBlocked(("docs/notes.md:1", "MSG-K4P5"), files=("docs/notes.md",))
+        self.fixture("docs/notes.md", "The refusal names the path.")
+        rc, out = self.retire("docs/notes.md")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(re.findall(r"^retired (\S+) ", out, re.M), ["MSG-G2N3", "MSG-K4P5"])
+
+    def test_citation_in_history_does_not_block_and_one_before_the_marker_does(self):
+        history = ("# ref-index: history", "%changelog", "- MSG-G2N3 names the path it refuses.")
+        self.fixture("packaging/x.spec", "%post", "# prints MSG-G2N3", *history)
+        self.assertBlocked(("packaging/x.spec:2", "MSG-G2N3"),
+                           files=("src/kept.sh", "packaging/x.spec"))
+        self.fixture("packaging/x.spec", "%post", "# prints the refusal", *history)
+        rc, out = self.retire("src/kept.sh", "packaging/x.spec")
+        self.assertEqual((rc, out), (0, "retired MSG-G2N3 (no longer emitted) from src/gone.sh\n"))
+
     def test_file_that_cannot_be_read_refuses(self):
         # The skipped file may hold the definition. A directory in a file's place cannot be read
         # whoever runs the test, root included.
@@ -508,7 +555,9 @@ class HistoryTest(RefIndexCase):
     def setUp(self):
         super().setUp()
         self.write_index()
-        self.run_ri(*RetireTest.RETIRE_ARGS, "--release", "0.16.0")
+        self.drop_code_citations()
+        rc, out = self.run_ri(*RetireTest.RETIRE_ARGS, "--release", "0.16.0")
+        self.assertEqual(rc, 0, out)
         self.write_spec("- The refusal MSG-M3N4 names the path it refuses.")
         self.fixture("docs/notes.md", "The refusal MSG-M3N4 names the path it refuses.")
 

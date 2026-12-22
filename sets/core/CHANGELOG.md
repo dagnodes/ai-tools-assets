@@ -9,6 +9,13 @@ follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`retire` refuses a reftag a file still cites.** Where a line outside
+  history cites a reftag that `ref-index.py retire` would record or drop,
+  it prints a `still-cited` finding at each such line, exits 1, and leaves
+  the retired file as it was, whatever else the run would have recorded.
+  Before, it recorded the reftag, so rewording a message to open with
+  an expansion (`"${name}: …"`), which reads as a citation, retired a code
+  the program still printed.
 - **`retire` refuses a run that did not read every file.** Where a source
   file, a history file or the retired file cannot be read,
   `ref-index.py retire` exits 2, does not announce a retirement, and leaves

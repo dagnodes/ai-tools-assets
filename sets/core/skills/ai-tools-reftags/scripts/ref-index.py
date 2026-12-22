@@ -96,9 +96,11 @@
 #   retire FILE... --index --retired  append to the retired file each index row whose reftag
 #        [--release VERSION]        the files no longer define, dated and stamped with the
 #                                   release given; run before `generate`, which is stateless
-#                                   and would drop the row without a trace; exit 2 when a file
-#                                   it reads could not be read, before it writes, since that
-#                                   file may hold the definition
+#                                   and would drop the row without a trace. It exits before it
+#                                   writes: 1 when a line outside history cites a reftag the
+#                                   files no longer define, naming each such line, and 2 when
+#                                   a file it reads could not be read, since that file may hold
+#                                   the definition
 #   kinds                           the registry: each kind and code family, its reftag form,
 #                                   and what it names, so a writer picks one without reading
 #                                   this file
@@ -639,6 +641,12 @@ def history_starts(paths):
     return starts
 
 
+def in_history(history, path, number):
+    """Whether line `number` of `path` is after the marker `history_starts` found in the file."""
+    start = history.get(path)
+    return start is not None and number > start
+
+
 def escape_cell(value):
     """Return the value with each pipe escaped, so it does not open a table column."""
     return value.replace("|", r"\|")
@@ -704,22 +712,39 @@ def command_retire(args):
 
     The whole run is decided before the write, and each retirement is announced after it. A file
     that could not be read refuses the run: a source file may hold the definition, and the retired
-    file may already list the reftag.
+    file may already list the reftag. So does a reftag that leaves while a line outside history
+    cites it: the citation may be the definition itself, in a form the scan reads as a citation.
     """
     entries = read_index(args.index)
     if entries is None:
         return 2
-    targets = scan(args.paths)[0]
+    targets, _, references, _ = scan(args.paths)
     retired = read_retired(args.retired)
+    leaving = {reftag: cells for reftag, cells in entries.items()
+               if reftag not in targets and reftag not in retired}
+    cited = [(path, number, reftag) for path, number, reftag, _, _ in references
+             if reftag in leaving]
+    history = history_starts(sorted({path for path, _, _ in cited}))
     if _unread_paths:
         print(f"ref-index: {len(_unread_paths)} file(s) could not be read, so no reftag is retired; "
               f"make each one readable, and leave out only a file that was deleted", file=sys.stderr)
         return 2
+    blocked = set()
+    for path, number, reftag in cited:
+        if in_history(history, path, number):
+            continue
+        blocked.add(reftag)
+        name, file = leaving[reftag][1:3]
+        print(f"{path}:{number}: still-cited [{reftag}] -- the index names it {name!r} in {file}, "
+              f"and the files do not define it; restore the definition (a message that opens with "
+              f"an expansion is read as a citation), or drop the citation")
+    if blocked:
+        print(f"ref-index: {len(blocked)} reftag(s) the files no longer define are still cited, so "
+              f"no reftag is retired", file=sys.stderr)
+        return 1
     today = datetime.date.today().isoformat()
     rows, announced = [], []
-    for reftag, cells in entries.items():
-        if reftag in targets or reftag in retired:
-            continue
+    for reftag, cells in leaving.items():
         # The index row's cells after the id, restored to the index's column count and re-escaped
         # for the row they are written into; a row from an older index without the emitter column
         # takes an empty one.
@@ -904,8 +929,7 @@ def command_check(args):
     for path, number, reftag, link, in_document in references:
         target = targets.get(reftag)
         if (target is None or target.example) and reftag in retired:
-            start = history.get(path)
-            if start is not None and number > start:
+            if in_history(history, path, number):
                 continue
             count += 1
             row = retired[reftag]
