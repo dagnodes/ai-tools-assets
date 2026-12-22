@@ -203,7 +203,7 @@ CODE_TARGET = re.compile(rf"((?:FN|NOTE)-{UPPER_ID}):[ \t]+(.*)")
 # A message target is the emit call: the token, then the quoted message it labels. The name is
 # the message's first line, so a string opening with an expansion does not name a message and
 # its site reads as a reference; the word before the token is the emitter, recorded for the index.
-MSG_TARGET = re.compile(rf"(MSG-{UPPER_ID})[ \t]+(['\"])(?!\$)(.*)")
+MSG_TARGET = re.compile(rf"(MSG-{UPPER_ID})[ \t]+(['\"])(?!\$)")
 # The emit call itself: the code is the command's FIRST argument, so what precedes it is the
 # emitter word and nothing else on that command -- the start of the line, or a separator that
 # opens one. A code passed as a LATER argument is a citation: a test that names the code it
@@ -310,8 +310,8 @@ class Target:
         self.url, self.example, self.emitter = url, example, emitter
 
 
-def message_name(quote, rest):
-    """The message's first line: the text up to the quote that closes it, or the whole rest.
+def message_end(quote, rest):
+    """Where in `rest` the quote closing the message stands, or its length when no quote does.
 
     A double-quoted string re-opens quoting inside a `$(...)` command substitution, so a quote
     written there does not close the message and the scan steps over the substitution to its
@@ -320,13 +320,13 @@ def message_name(quote, rest):
     """
     if quote == "'":
         end = rest.find(quote)
-        return (rest if end < 0 else rest[:end]).strip()
+        return len(rest) if end < 0 else end
     index = 0
     while index < len(rest):
         if rest[index] == "\\":
             index += 2
         elif rest[index] == quote:
-            return rest[:index].strip()
+            return index
         elif rest.startswith("$(", index):
             depth, index = 1, index + 2
             while index < len(rest) and depth:
@@ -334,7 +334,14 @@ def message_name(quote, rest):
                 index += 1
         else:
             index += 1
-    return rest.strip()
+    return len(rest)
+
+
+def blank(text, spans):
+    """`text` with each (start, end) span overwritten by spaces, so every other column holds."""
+    for start, end in spans:
+        text = text[:start] + " " * (end - start) + text[end:]
+    return text
 
 
 def is_markdown(path):
@@ -476,25 +483,33 @@ def scan(paths):
                 for site in TOKEN.finditer(text):
                     references.append((path, number, site.group(1), None, True))
             else:
-                emit_spans = []
+                # A call that breaks before its message is joined with the next line to read the
+                # message; what else that line holds is read when the scan reaches it.
+                joined = text
                 if CONTINUED_CODE.search(text) and number < len(lines):
-                    text = text[:-1] + " " + lines[number].strip()
-                for match in MSG_TARGET.finditer(text):
-                    emitter = EMIT_CALL.search(text[:match.start()])
+                    joined = text[:-1] + " " + lines[number].strip()
+                messages, defined, position = [], [], 0
+                while True:
+                    match = MSG_TARGET.search(joined, position)
+                    if match is None or match.start() >= len(text):
+                        break
+                    position = match.end()
+                    emitter = EMIT_CALL.search(joined[:match.start()])
                     if emitter is None:      # a code carried as a later argument cites a message
                         continue
-                    found.append(Target(match.group(1), message_name(match.group(2), match.group(3)),
+                    position += message_end(match.group(2), joined[match.end():])
+                    found.append(Target(match.group(1), joined[match.end():position].strip(),
                                         path, number, emitter=emitter.group(1)))
-                    emit_spans.append(match.span())
-                # Only an emit call's span is consumed; a citation's token is left for the
-                # reference scan below, which is what puts the citing file in "cited by".
-                for start, end in reversed(emit_spans):
-                    text = text[:start] + " " + text[end:]
-                for match in CODE_TARGET.finditer(text):
+                    messages.append((match.start(), position))
+                    defined.append(match.span(1))
+                for match in CODE_TARGET.finditer(blank(text, messages)):
                     name = match.group(2).strip().rstrip("\\\"' ")
                     found.append(Target(match.group(1), name, path, number))
-                text = CODE_TARGET.sub(" ", text)
-                for site in TOKEN.finditer(text):
+                    defined.append(match.span(1))
+                # A definition takes its own token alone. A code inside the message, in a comment
+                # after the call, or in a function's name is a citation, and puts the file in
+                # "cited by".
+                for site in TOKEN.finditer(blank(text, defined)):
                     references.append((path, number, site.group(1), None, False))
             for target in found:
                 if target.reftag in targets:
