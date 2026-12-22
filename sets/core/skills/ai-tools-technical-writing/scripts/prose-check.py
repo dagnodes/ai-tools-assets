@@ -24,6 +24,10 @@
 # within a file, so a sentence a rename touched is not reported for a finding it already had; see `added_findings`.
 # Source files contribute their comments and docstrings, outside a shell heredoc's body, and Markdown and man pages
 # every line.
+#
+# The run exits 0 without a finding, 1 with one, and 2 where it did not check: a usage error, or git failing
+# under `--staged`, `--kept` or `--new`.
+#
 # The patterns match English, so they carry to any codebase.
 #
 # `--kept`: A REWRITE CHANGES THE WORDING, NOT THE CLAIM. Every other check reports how a sentence is written. This one
@@ -1039,15 +1043,43 @@ def sentences(source):
     yield from block_sentences(block_path, block)
 
 
+# What a diff is asked for beside its selection: the paths under `a/` and `b/` as git holds them, and git's own patch.
+# A repository's configuration may set another prefix (`diff.mnemonicPrefix`, `diff.noprefix`), quote a path outside
+# ASCII or hand the diff to a program, and each of those leaves the readers without a path to report under.
+GIT_DIFF = ("-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff",
+            "--src-prefix=a/", "--dst-prefix=b/")
+
+
+def git_output(*args):
+    """The stdout of `git <args>`. A git that fails, or that the host does not have, ends the run
+    at 2 with its diagnostic, since its empty output reads as a diff without a change, or as
+    a revision without the file."""
+    try:
+        done = subprocess.run(["git", *args], capture_output=True, check=False)
+    except OSError as exc:
+        print(f"prose-check: cannot run git: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+    if done.returncode != 0:
+        print(f"prose-check: git exited {done.returncode}, so the check did not run:\n"
+              f"{done.stderr.decode(errors='replace').rstrip()}", file=sys.stderr)
+        raise SystemExit(2)
+    return done.stdout.decode(errors="ignore")
+
+
+def git_diff(*selection):
+    """The patch `git diff <selection>` prints. The repository is asked for first: outside one
+    `git diff` compares two paths, and answers a revision or `--cached` with its usage text."""
+    git_output("rev-parse", "--git-dir")
+    return git_output(*GIT_DIFF, *selection)
+
+
 def staged_lines():
     """Yield (path, line number, line) for every line this commit adds, from the index."""
-    diff = subprocess.run(
-        ["git", "diff", "--cached", "-U0", "--no-color", "--diff-filter=ACM"],
-        capture_output=True, text=True, check=False).stdout
+    diff = git_diff("--cached", "-U0", "--diff-filter=ACM")
     path, number = None, 0
     for line in diff.splitlines():
         if line.startswith("+++ b/"):
-            path, number = line[6:], 0
+            path, number = line[6:].rstrip("\t"), 0  # git closes a name holding a space with a tab
         elif line.startswith("@@"):
             hunk = re.search(r"\+(\d+)", line)
             number = int(hunk.group(1)) - 1 if hunk else 0
@@ -1058,9 +1090,7 @@ def staged_lines():
 
 def diff_hunks(revisions):
     """Yield (path, removed prose lines, added prose lines) for each hunk of a diff."""
-    command = ["git", "diff", "--no-color", "--diff-filter=M", "-U0"]
-    command += revisions.split() if revisions else ["--cached"]
-    diff = subprocess.run(command, capture_output=True, text=True, check=False).stdout
+    diff = git_diff("-U0", "--diff-filter=M", *(revisions.split() or ["--cached"]))
     path, removed, added = None, [], []
     for line in diff.splitlines():
         if line.startswith("diff --git") or line.startswith("@@"):
@@ -1177,17 +1207,17 @@ def file_lines(paths):
 def revision_lines(paths, revision):
     """Yield (path, line number, line) for each path as <revision> holds it.
 
-    The path is passed as `<revision>:./<path>`, which git resolves against the current directory
-    instead of the repository root, so the same argument works from a subdirectory. A path
-    the revision does not hold yields nothing, which is what makes every finding in a file the branch
-    ADDED report as new.
+    git resolves the path against the current directory, so the same argument works from
+    a subdirectory. A path the revision does not hold yields nothing, which is what makes every
+    finding in a file the branch ADDED report as new. `git ls-tree` prints nothing for such a path
+    and fails for a revision that does not resolve.
     """
     for path in paths:
-        shown = subprocess.run(["git", "show", f"{revision}:./{path}"],
-                               capture_output=True, text=True, check=False)
-        if shown.returncode != 0:
+        entry = git_output("--literal-pathspecs", "ls-tree", "-z", revision, "--", path)
+        _, kind, blob = entry.split("\t")[0].split() if entry else (None, None, None)
+        if kind != "blob":
             continue
-        for number, line in enumerate(shown.stdout.splitlines(), 1):
+        for number, line in enumerate(git_output("cat-file", "blob", blob).splitlines(), 1):
             yield path, number, line
 
 
@@ -1615,6 +1645,8 @@ def main():
         parser.error("give exactly one of --staged, --message FILE, or one or more paths")
     if args.new is not None and not args.paths:
         parser.error("--new REVISION reads one or more paths")
+    if args.new is not None and (args.config_header or args.print_width):
+        parser.error("--new does not apply to --config-header or --print-width")
 
     if args.print_width:
         if not args.paths:

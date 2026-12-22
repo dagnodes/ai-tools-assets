@@ -52,6 +52,16 @@ follow [Semantic Versioning](https://semver.org/).
   `ref-index.py` ends the address at the `)` that closes the index row's
   link. Before, `where` did not find such a URI, and `retire` recorded it
   while the files still defined it.
+- **`prose-check.py` refuses where git fails.** `--staged`, `--kept`
+  and `--new` exit 2 with git's diagnostic where the diff or the revision
+  cannot be read. Before, `--staged` and `--kept` exited 0 without a finding,
+  and `--new` against a misspelled revision reported every finding in the file
+  as added. A file that a valid revision does not hold still reads as added.
+  `--staged` and `--kept` also read the diff in a repository that sets
+  `diff.mnemonicPrefix` or `diff.noprefix`, where they exited 0 without reading
+  a file.
+  `--new` beside `--config-header` or `--print-width`, which dropped
+  the revision without a word, is a usage error.
 
 - **`prose-check.py` reports a backreference left by a substitution.**
   `substitution-residue`, a default check, reports a token from `\1` to `\9`
