@@ -11,15 +11,17 @@ It reads rejoined sentences, reports, and does not block. The `nothing`, filler,
 and router-altitude items and the `does not` rule run by default and are near-exact — the predicted-action item
 on a short vocabulary of person-naming subjects, the router item only in a root `CLAUDE.md` or `AGENTS.md`, where each
 of its three marks names one thing — as does the cost half of the absolute item: it reports a cost word only
-where the sentence does not name a frequency or a bounded operation, so one already stated concretely stays silent.
-`--all` adds the shape checks, each of which greps a sub-shape of its rule, because the rules themselves are
-about meaning: a word stem repeated across the pivot is the mirror and the restated head noun, an absolute in a sentence
-with no subordinating conjunction has nowhere for its guard clause to be, and a count word with no noun after it and no
-correlative beside it is a set left unnamed — where a following noun (`both files`) or an enumeration
-(`both the manifest and the key`) names it. It also carries the checks a rewrite needs a reader for — the `does not`
-rule in its past and participle inflections, and the verbs that name no operation. Every `--all` check wants a reader
-on each hit. `--kept` is the rewrite mode, described under the rewrite checks
-[ref-section-g5n4](rewriting.md#ref-section-g5n4).
+where the sentence does not name a frequency or a bounded operation, so one already stated concretely stays silent. One
+default check is for damage rather than wording: `substitution-residue` reports a backreference token, `\1` to `\9`,
+outside a code span, where a scripted edit left it in place of the text its group held. Restore the text
+from the revision before the edit; the rest of the sentence is usually gone with it. `--all` adds the shape checks, each
+of which greps a sub-shape of its rule, because the rules themselves are about meaning: a word stem repeated
+across the pivot is the mirror and the restated head noun, an absolute in a sentence with no subordinating conjunction
+has nowhere for its guard clause to be, and a count word with no noun after it and no correlative beside it is a set
+left unnamed — where a following noun (`both files`) or an enumeration (`both the manifest and the key`) names it. It
+also carries the checks a rewrite needs a reader for — the `does not` rule in its past and participle inflections,
+and the verbs that name no operation. Every `--all` check wants a reader on each hit. `--kept` is the rewrite mode,
+described under the rewrite checks [ref-section-g5n4](rewriting.md#ref-section-g5n4).
 
 ## When the tool is the defect
 
@@ -54,6 +56,11 @@ and a terminal do not reflow them — so `--wrap` enforces:
   the column classic prose is set at, since such a page is read whole rather than grepped; **120** for pages agents
   retrieve (`CLAUDE.md`, `AGENTS.md`, `*.rule.md`, skills), which returns more of the claim per `grep` hit.
 
+- **tie-ending**, with `--tie-list FILE` — a line that ends on a tie word (an article, a conjunction, a preposition,
+  a wh-word) which its paragraph continues after. The words are the formatter's: FILE is `ai-tools-fill.el`
+  of `ai-tools-assets-tools`, whose `ai-tools-tie-words` list is their one home. Without the option the run says
+  that tie endings were not checked, and a file that does not hold a whole list ends it at 2.
+
 Only prose is measured: a code line, a table row, a fenced block, a single-token or URL line, and a man page are
 skipped. These checks are opt-in, since a tree whose prose predates them reports every line.
 
@@ -67,8 +74,9 @@ python3 scripts/prose-check.py --config-header <file>...
 ```
 
 **Where a line breaks is the formatter's, not the writer's.** Write the prose and let a formatter wrap it at the column
-`--print-width` reports; these checks hold the width alone. A repository that ships a formatter names it in its own
-`CLAUDE.md`, and the package `ai-tools-assets-tools` installs one.
+`--print-width` reports; these checks hold what it leaves. One break is the writer's: a tie word before a unit wider
+than the column, a long path or URL, stays where it is through every fill, so reword the sentence. A repository
+that ships a formatter names it in its own `CLAUDE.md`, and the package `ai-tools-assets-tools` installs one.
 
 **Table cells must line up.** After editing a table inside a comment, align its cells: a column is as wide as its widest
 cell, so a cell too wide for its column widens every row. Where a project ships a table formatter, those decisions —
@@ -82,6 +90,10 @@ recognize is read as source, so a **document copy whose name lost its extension*
 and reports zero findings for a file whose body the run never read — and zero findings reads as clean. Pass `--prose`
 for such a copy, `--source` for the reverse. A shell heredoc's body is data the file writes, a fixture or a seeded
 header, so its lines are not read.
+
+**The exit status is 0 without a finding, 1 with one, and 2 for a run that did not check**: a usage error, git failing
+to read the diff or the revision under `--staged`, `--kept` or `--new`, reported with git's own diagnostic,
+or a `--tie-list` file that does not hold a whole list.
 
 **`--new <revision>` reports only what the paths add**, so a pre-existing finding does not mask a new one. It is
 the sibling of `--kept`: that one asks whether a rewrite kept the claim, this one asks what the rewrite introduced. It

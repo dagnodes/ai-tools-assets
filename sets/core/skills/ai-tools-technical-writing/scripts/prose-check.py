@@ -24,6 +24,10 @@
 # within a file, so a sentence a rename touched is not reported for a finding it already had; see `added_findings`.
 # Source files contribute their comments and docstrings, outside a shell heredoc's body, and Markdown and man pages
 # every line.
+#
+# The run exits 0 without a finding, 1 with one, and 2 where it did not check: a usage error, git failing
+# under `--staged`, `--kept` or `--new`, or a `--tie-list` file without a whole list.
+#
 # The patterns match English, so they carry to any codebase.
 #
 # `--kept`: A REWRITE CHANGES THE WORDING, NOT THE CLAIM. Every other check reports how a sentence is written. This one
@@ -31,22 +35,28 @@
 # to state the same security boundary afterwards. Three shapes, each a way an edit reads as tidying and lands somewhere
 # weaker:
 #
-#   dropped    a security or access-control term the added prose does not restate -- a noun
-#              (`secret`, `privilege`, `permission`) or the verb naming the operation the sentence
-#              permits or refuses (`read`, `execute`, `map`). The usual case
-#              is a swapped set -- `carries no secrets` becomes `contains only settings`, which
-#              reads better and stops justifying the 644 mode it was written to justify, because a
-#              setting can be a token.
+#   dropped    a security or access-control term the sentences that replaced this one do not
+#              restate -- a noun (`secret`, `privilege`, `permission`), the verb naming the operation
+#              the sentence permits or refuses, or a phrase naming one restriction (`controlling
+#              terminal`, `exact-or-ancestor`). The usual case is a swapped set -- `carries no secrets`
+#              becomes `contains only settings`, which reads better and stops justifying the 644 mode
+#              it was written to justify, because a setting can be a token.
 #   narrowed   a plural noun restated in the singular. `does not carry any secrets` says the
 #              contents and the secrets do not intersect; `must not hold a secret` says one of
 #              them is absent, which is a smaller claim and a weaker justification for the mode.
-#   weakened   a modality the added prose drops. `never a glob` restated as `not a glob` swaps a
+#   weakened   a modality the new sentences drop. `never a glob` restated as `not a glob` swaps a
 #              universal for a single instance; `only`, `always`, `cannot` and `must not` go the
 #              same way.
 #
+# It compares sentence by sentence: each sentence the diff removed, with the sentences the diff wrote that share its
+# words. A term standing anywhere else in the file does not cancel a loss, and a sentence only wrapped or moved is not
+# one. The report quotes the words that went, marked `[-...-]` inside their sentence, at the line the old side holds,
+# and closes each clause with a `layer` line: the layer the fact was read at, and the one it is read at now,
+# with that passage's path and line, or `unknown` where the check does not find one.
+#
 # Whether the new wording still rules out the same thing is a question about two sets, which a regex cannot decide,
-# so all three report and leave the judgement to a reader. It compares one hunk at a time, so a term that merely moved
-# to another hunk of the same file reports as dropped; check the file before acting.
+# so all three report and leave the judgement to a reader. The destination is the passage that shares most of the lost
+# words, and is where to look: open it before accepting a move.
 #
 # Checks read rejoined SENTENCES rather than raw lines. Wrapped prose puts the guard clause of an absolute on the next
 # line, and the shape checks compare the two halves of a pivot, so both need the whole sentence to report anything worth
@@ -61,6 +71,11 @@
 #   invariant-altitude a file mode, a test path, or a `file:line` reference in a root CLAUDE.md or
 #                      AGENTS.md. Each is the mark of a domain rule rather than of a document that
 #                      holds global invariants and routes to the rest.
+#
+# One default check reads for damage rather than for wording:
+#
+#   substitution-residue  a backreference token (`\1` to `\9`) outside a code span, where a scripted
+#                      edit left it in place of the text it was to put back.
 #
 # Two default checks are word lists, since most of their words have no technical sense a second condition would have
 # to keep:
@@ -110,11 +125,13 @@
 # so a formatter does not fill it.
 
 import argparse
+import math
 import os
 import re
 import subprocess
 import sys
-from collections import Counter, defaultdict
+import tempfile
+from collections import Counter, defaultdict, namedtuple
 from difflib import SequenceMatcher
 
 IGNORE_MARKER = "prose-check: ignore"
@@ -294,9 +311,9 @@ def hidden_scope_nothing(sentence):
 # `bare-option` reads a DOCUMENT AND A SOURCE COMMENT, and `bare-placeholder`, `bare-variable` and `bare-path` read
 # a document alone. What separates them is the surrounding text: a comment sits inside the code it describes,
 # where an identifier, a placeholder and a path are the grammar of the file and read as themselves, while an option is
-# a token a reader copies to a terminal from either surface. Measured over ai-tools-base the document-only checks
-# report about three thousand comment sites against the option's six hundred, so reading them there would put
-# the pre-commit hook past what a commit could answer for.
+# a token a reader copies to a terminal from either surface. Measured over ai-tools-base the document-only checks report
+# about three thousand comment sites against the option's six hundred, so reading them there would put the pre-commit
+# hook past what a commit could answer for.
 #
 # Each pattern carries a different false-positive risk, so each is narrowed on its own:
 #
@@ -436,8 +453,17 @@ LEGAL_REGISTER = re.compile(
     r"|void(?:s|ed|ing)|(?:is|are|was|were|be|becomes?|became|null and|renders?|rendered) void"
     r"|(?:the same|its|their|equal|has|have|had) standing|(?<!-)standing of)\b", re.I)
 
+# A BACKREFERENCE IN PROSE IS WHAT A SUBSTITUTION LEFT BEHIND. A replacement written `\\1`, or run by a tool that does
+# not read `\1` as a group, puts the token in the file in place of the text the group held, and the sentence it stood
+# in is gone from the page while every other check reads what is left of it. A token meant as code is in a code span,
+# as every literal is, so there is no form to tell apart: the token has no boundary, since what follows it is the next
+# word of the text (`**Done.**\1next`). ai-tools-base held none in 34684 sentences.
+SUBSTITUTION_RESIDUE = re.compile(r"\\[1-9]")
+
 DEFAULT_CHECKS = [
     ("bare-option", bare_option, CODE_SPAN_HINT),
+    ("substitution-residue", SUBSTITUTION_RESIDUE,
+     "restore the text a substitution replaced, or mark a backreference as code"),
     ("register-verb", REGISTER_VERB,
      "`allows` for a policy or a permission, `accepts` for a parser or a check, `adds` for a release"),
     ("legal-register", LEGAL_REGISTER,
@@ -534,18 +560,19 @@ def mirrored(sentence, pivot):
     return match if left & right else None
 
 
-# A definition restates its subject's noun as the noun the pivot opens on: `a control the system can decline is not
-# a control`. A word between the article and that noun names a different kind of thing, which is a description --
-# `a name that is not a plain name` states what a validator refuses -- so the check compares the word right after
-# the article, with an intensifier read past (`is not a real check`), against the subject's clause. A comma,
-# a semicolon, a colon or a spaced dash closes a clause, and a noun beyond one belongs to another: `an absent directory,
-# and 1 when the path is a symlink, is not a directory` lists the outcomes of a test. A head word under four letters,
-# an identifier and a code span are not compared. A subject holding a comma list is cut at its last comma, so `a control
-# the system can decline, disable, or route around is not a control` is not reported.
+# A definition restates its subject's noun as the noun the pivot opens
+# on: `a control the system can decline is not a control`. A word between the article and that noun names a different
+# kind of thing, which is a description -- `a name that is not a plain name` states what a validator refuses --
+# so the check compares the word right after the article, with an intensifier read past (`is not a real check`),
+# against the subject's clause. A comma, a semicolon, a colon or a spaced dash closes a clause, and a noun beyond one
+# belongs to another: `an absent directory, and 1 when the path is a symlink, is not a directory` lists the outcomes
+# of a test. A head word under four letters, an identifier and a code span are not compared. A subject holding a comma
+# list is cut at its last comma, so `a control the system can decline, disable, or route around is not a control` is not
+# reported.
 #
 # Measured over ai-tools-base at core 0.2.1: 22 findings, 4 of them the figure. The clause bound alone leaves 10, all 4
-# among them; the head word leaves 5, all 4 among them. The whole clause is compared, not the mirror check's five
-# words: `a stop path the monitored system can put itself outside of is not a stop path` opens its subject ten words
+# among them; the head word leaves 5, all 4 among them. The whole clause is compared, not the mirror check's five words:
+# `a stop path the monitored system can put itself outside of is not a stop path` opens its subject ten words
 # back.
 CLAUSE_BOUNDARY = re.compile(r"[,;:]|\s(?:--|—|–)\s")
 INTENSIFIER = re.compile(r"\W*(?:real|true|genuine|proper|actual|meaningful|working)\W*", re.I)
@@ -662,23 +689,76 @@ def is_prose_file(path):
 # Terms that mark a sentence as stating a SECURITY BOUNDARY rather than describing behaviour. A rewrite that drops one
 # of these has probably changed the claim; see the `--kept` heading. The access-control nouns are here for the same
 # reason as the secrets: `grants nothing on` rewritten as `leaves untouched` reads better and stops saying anything
-# about access.
+# about access. The access VERBS name the operation a sentence permits or refuses, so a rewrite that drops one changes
+# which operation the sentence is about: removed `may not read other users' files`, added
+# `no rule grants access to them`, keeps the vocabulary of access and retires the claim about reading.
 #
-# The access VERBS are here for a third reason: each one names the operation a sentence permits or refuses, so a rewrite
-# that drops one changes which operation the sentence is about. The defect this reports, stated as the check sees it --
-# removed `may not read other users' files`, added `no rule grants access to them` -- keeps the vocabulary of access
-# while retiring the claim about reading, which is why the other two kinds stay silent on it.
-#
-# A special bit and an ACL entry are named here for a fourth reason: in this domain one of them is often the mechanism
-# rather than a detail of it -- setgid on a shared directory is what makes a file born there carry the group, sticky is
-# what stops a group-writer unlinking a file it does not own, and the ACL mask is what a `setfacl -m` recalculates
+# Each entry is a term and the forms that state it, so an inflection a rewrite changes (`refused` for `refuses`) is
+# the same claim. An opposite is a term of its own, since `untrusted` restated as `trusted` is a drop, and so is
+# an adjective that states a mode (`group-writable`). A phrase is here where its words apart are ordinary -- `terminal`,
+# `child`, `properties` -- and together name one restriction. The terms cover who may act and by which operation,
+# the isolation of a process, the identity of the inode a path names, the state of a signature, what an input may carry
+# in or a session may disclose, and which of several values wins.
+CLAIM_WORDS = (
+    ("controlling terminal", r"controlling terminals?"), ("inherited descriptor", r"inherited descriptors?"),
+    ("clean environment", r"clean environments?"), ("direct child", r"direct child(?:ren)?"),
+    ("regular file", r"regular files?"), ("trust predicate", r"trust predicates?"),
+    ("own properties", r"own\W{1,4}propert(?:y|ies)"),
+    ("secret", r"secrets?"), ("credential", r"credentials?"), ("token", r"tokens?"), ("password", r"passwords?"),
+    ("privilege", r"privileged?|privileges"), ("unprivileged", r"unprivileged"),
+    ("permission", r"permissions?|permit(?:s|ted)?"), ("acl", r"acls?"), ("sudo", r"sudo"),
+    ("grant", r"grant(?:s|ed|ing)?"), ("allow", r"allow(?:s|ed|ing)?"), ("allowlist", r"allow-?list(?:s|ed)?"),
+    ("deny", r"den(?:y|ies|ied|ials?)"), ("forbid", r"forbid(?:s|den)?"),
+    ("refuse", r"refus(?:es?|ed|ing|als?)"),
+    ("owner", r"owners?|owned|ownership"),
+    ("trusted", r"trust(?:s|ed)?"), ("untrusted", r"untrusted"),
+    ("confine", r"confin(?:es?|ed|ing|ement)"), ("unconfined", r"unconfined"),
+    ("forge", r"forg(?:es?|ed|ing)"), ("tamper", r"tamper(?:s|ed|ing)?"), ("escalate", r"escalat(?:es?|ed|ing|ion)"),
+    ("readable", r"readable"), ("writable", r"writable"), ("read", r"read(?:s|ing)?"),
+    ("write", r"writ(?:es?|ten|ing)|wrote"),
+    ("execute", r"execut(?:es?|ed|ing|ion|ables?)"), ("search", r"search(?:es|ed|ing)?"),
+    ("traverse", r"travers(?:es?|ed|ing|al)"), ("list", r"list(?:s|ed|ing)?"), ("append", r"append(?:s|ed|ing)?"),
+    ("relabel", r"relabel(?:s|led|ling)?"), ("connect", r"connect(?:s|ed|ing|ions?)?"),
+    ("map", r"map(?:s|ped|ping)?"), ("unlink", r"unlink(?:s|ed|ing)?"),
+    ("symlink", r"symlink(?:s|ed)?|symbolic links?"), ("hardlink", r"hard-?link(?:s|ed)?"),
+    ("dereference", r"dereferenc(?:es?|ed|ing)"), ("mask", r"masks?"), ("umask", r"umask"),
+    ("inode", r"inodes?"), ("descriptor", r"descriptors?"),
+    ("ancestor", r"ancestors?"), ("descendant", r"descendants?"),
+    ("namespace", r"namespaces?"), ("timeout", r"timeouts?"), ("deadline", r"deadlines?"),
+    ("signature", r"signatures?|signed"), ("checksum", r"checksums?"), ("fingerprint", r"fingerprints?"),
+    ("expired", r"expire[sd]?|expiry"), ("revoked", r"revoke[sd]?|revocation"),
+    ("endpoint", r"endpoints?"), ("inherit", r"inherit(?:s|ed|ing)?"),
+    ("disclose", r"disclos(?:es?|ed|ing|ure)"), ("expose", r"expos(?:es?|ed|ing|ure)"),
+    ("authoritative", r"authoritative"), ("precedence", r"precedence"), ("override", r"overrid(?:es?|den|ing)"),
+    ("sufficient", r"sufficient"), ("invariant", r"invariants?"),
+)
+# Read over lowercased text: matching each branch without its case took most of a `--kept` run.
+CLAIM_WORD = re.compile(r"\b(?:" + "|".join(forms for _, forms in CLAIM_WORDS) + r")\b")
+_claim_word_terms = {}
+
+
+def claim_word_term(form):
+    """The term the matched `form` states, the first entry of CLAIM_WORDS that holds it."""
+    if form not in _claim_word_terms:
+        _claim_word_terms[form] = next(term for term, forms in CLAIM_WORDS if re.fullmatch(forms, form))
+    return _claim_word_terms[form]
+
+
+# The terms written one way, a control a kernel or a service manager names among them.
+CLAIM_NAME = re.compile(
+    r"\b(?:RestrictNamespaces|NoNewPrivileges|no_new_privs|seccomp|SIGTERM|SIGKILL|world-readable|root-only|root-owned"
+    r"|owner-only|fail-closed|fail closed|setgid|setuid|suid|sticky|nlink|lstat|nosuid|noexec|nodev|null-prototype"
+    r"|exact-or-ancestor)\b", re.I)
+# A special bit and an ACL entry are named here because in this domain one of them is often the mechanism rather than
+# a detail of it -- setgid on a shared directory is what makes a file born there carry the group, sticky is what stops
+# a group-writer unlinking a file it does not own, and the ACL mask is what a `setfacl -m` recalculates
 # and a `setfacl -n` preserves. A rewrite that renders `drwxr-s--x` as "group r-x" reads as a tidy-up and retires
-# the bit that does the work, so the whole permission vocabulary is matched as terms: the octals in every spelling,
-# the symbolic modes, the ten-character renderings, an ACL entry with its own colon syntax, the setfacl flag
-# that decides whether the mask is recalculated, and the link vocabulary a refusal rests on (lstat over stat, nlink,
-# no-dereference). A mode CHANGED in place reports the same way as one removed, since the old spelling leaves the added
-# side either way. The trailing branches sit outside the `\b` group because each begins or ends with a character that is
-# not a word character, so they carry their own boundaries.
+# the bit that does the work, so the whole permission vocabulary is matched: the octals in every spelling, the symbolic
+# modes, the ten-character renderings, an ACL entry with its own colon syntax, the setfacl flag that decides whether
+# the mask is recalculated, and the open flag a refusal rests on. A mode CHANGED in place reports the same way as one
+# removed, since the old spelling leaves the added side either way. Each branch carries its own boundaries, since each
+# begins or ends with a character that is not a word character. The descriptor's path under `/proc` and the options
+# that force a push are literals of the same kind.
 #
 # Every octal reduces to the number alone, with no owner attached: `750` and `750 root:root` name one mode, so matching
 # the pair as a second token would report a mode as dropped each time a rewrite restated it with its owner. The owner is
@@ -688,31 +768,56 @@ def is_prose_file(path):
 # the file. A trailing sentence period is left out of the match, so the same pair at the end of a sentence reduces
 # to the same term.
 #
-# A bare three-digit octal is the one loose thread: it also matches a count. Measured at 273 sentences in this repo,
-# of which the sample was 13 modes to 1 count, and it reports only when the number leaves a hunk, so the reading cost is
-# a fraction of that.
-INVARIANT_TERMS = re.compile(
-    r"\b(secret|secrets|credential|credentials|token|password|privilege|privileged|sudo"
-    r"|world-readable|root-only|owner-only|unprivileged|untrusted|trusted|forge|forged|tamper"
-    r"|escalate|escalation|fail-closed|fail closed|confine|confined|allowlist|refuses|refuse"
-    r"|grant|grants|granted|permission|permissions|acl|acls|ownership|setgid|readable|writable"
-    r"|read|reads|write|writes|execute|executes|search|searches|traverse|traverses|list|lists"
-    r"|append|appends|relabel|relabels|connect|connects|map|maps"
-    r"|setuid|suid|sticky|umask|mask"
-    r"|symlink|symlinks|hardlink|hardlinks|hardlinked|nlink|lstat|dereference|dereferences"
-    r"|nosuid|noexec|nodev"
-    r"|0[0-7]{3}|[1-7][0-7]{3})\b"
+# A bare three-digit octal is the one loose thread: it also matches a count. Measured at 273 sentences in ai-tools-base,
+# of which the sample was 13 modes to 1 count, and it reports only when the number leaves a sentence, so the reading
+# cost is a fraction of that. The digits after a thousands separator are not read.
+CLAIM_LITERAL = re.compile(
+    r"\b(?:0[0-7]{3}|[1-7][0-7]{3})\b"
+    r"|/proc/self/fd\b|(?<![\w-])--force(?:-[a-z]+)*"
     r"|(?<![\w-])(?:[ugoa][-+=][rwxstXST]*|--x|[-dlbcps][-rwxsStT]{9}"
     r"|no-dereference|O_NOFOLLOW)(?![\w-])"
-    r"|(?<![\w./-])[0-7]{3}(?![\w/-])"
+    r"|(?<![\w./,-])[0-7]{3}(?![\w/-])"
     r"|(?<![\w])(?:default:|d:)?(?:user|group|other|mask|u|g|o|m):[\w@{}$-]*:[rwxXst-]+"
     r"|(?:set|get)facl\s+-[a-zA-Z]+"
     r"|(?<![\w:@${}<>.-])(?:[A-Za-z_]|[@${<][\w@${}<>-]*)[\w@${}<>.-]*"
-    r":(?:[A-Za-z_]|[@${<][\w@${}<>-]*)(?:[\w@${}<>.-]*[\w@}>])?(?![\w:@${}<>-])", re.I)
+    r":(?!line\b)(?:[A-Za-z_]|[@${<][\w@${}<>-]*)(?:[\w@${}<>.-]*[\w@}>])?(?![\w:@${}<>-])", re.I)
+# A word inside a longer identifier, path or file name is part of that name: `relabel.lib.sh` in a list of files does
+# not claim a relabel. `/` and `-` also join words in prose (`read/write`, `group-writable`), so outside a code span
+# a token is a name by its extension, its underscore or its leading slash alone.
+TOKEN_CHARACTERS = re.compile(r"[\w./@{},*-]*")
+NAME_TOKEN = re.compile(r"^[/~]|_|\.\w")
+CODE_NAME_TOKEN = re.compile(r"[/_-]|\.\w")
 
-# The nouns among those terms, which are the ones whose NUMBER carries a claim: a set of secrets either intersects
-# the file's contents or it does not. A verb's inflection carries none, so `grants nothing` restated
-# as `nothing to grant` is a rewrite rather than a narrowing.
+
+def outside_names(matches, text):
+    """The matches of `text` that are words of the sentence, not parts of a name."""
+    spans = [match.span() for match in BACKTICK_SPAN.finditer(text)]
+    for match in matches:
+        start = match.start() - len(TOKEN_CHARACTERS.match(text[:match.start()][::-1]).group(0))
+        end = match.end() + len(TOKEN_CHARACTERS.match(text, match.end()).group(0))
+        token = (text[start:match.start()] + "x" + text[match.end():end]).strip(".,{}*")
+        in_code = any(left <= match.start() < right for left, right in spans)
+        if not (CODE_NAME_TOKEN if in_code else NAME_TOKEN).search(token):
+            yield match
+
+
+def claim_terms(text):
+    """(term, start, end) for each boundary term `text` states, a phrase before the words in it."""
+    found = [(match.group(0).lower(), *match.span()) for match in CLAIM_LITERAL.finditer(text)]
+    found += [(match.group(0).lower().replace(" ", "-"), *match.span())
+              for match in outside_names(CLAIM_NAME.finditer(text), text)]
+    taken = [(start, end) for _, start, end in found]
+    lowered = text.lower()
+    lowered = lowered if len(lowered) == len(text) else text
+    found += [(claim_word_term(match.group(0)), *match.span())
+              for match in outside_names(CLAIM_WORD.finditer(lowered), text)
+              if not any(start < match.end() and match.start() < end for start, end in taken)]
+    return found
+
+
+# The nouns among those terms whose NUMBER carries a claim: a set of secrets either intersects the file's contents or it
+# does not. A verb's inflection carries none, so `grants nothing` restated as `nothing to grant` is a rewrite rather
+# than a narrowing.
 NARROWABLE_TERMS = re.compile(
     r"\b(secrets?|credentials?|tokens?|passwords?|privileges?|permissions?|acls?)\b", re.I)
 
@@ -875,8 +980,8 @@ def source_prose(line, state):
 # A shell heredoc's body is data the file writes -- a seeded config header, a test fixture -- so a comment marker in it
 # belongs to that data, and its lines are not the file's prose: a fixture holds an over-width line or a defect
 # on purpose, and the comment filler leaves the body as written. The operator is `<<` or `<<-`, not a here-string's
-# `<<<`, then a word, quoted or not -- the reading of ai-tools-assets-tools' table aligner. One on a comment line, and
-# one no later line closes, open no body: the second is a `<<` in a string or an arithmetic shift.
+# `<<<`, then a word, quoted or not -- the reading of ai-tools-assets-tools' table aligner. One on a comment line,
+# and one no later line closes, open no body: the second is a `<<` in a string or an arithmetic shift.
 HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 SHELL_SUFFIXES = (".sh", ".bash")
 SHELL_SHEBANG = re.compile(r"^#!.*\b(?:ba|da|k|z)?sh\b")
@@ -985,8 +1090,9 @@ def span_open(block):
     return "`" in BACKTICK_SPAN.sub("", " ".join(text for _, text in block))
 
 
-def sentences(source):
-    """Yield (path, line number, sentence) with wrapped prose rejoined.
+def sentences(source, read_marked=False):
+    """Yield (path, line number, sentence) with wrapped prose rejoined. A line carrying the ignore
+    marker is left out, unless `read_marked` asks for it.
 
     A block ends at a blank line, a line carrying no prose, a standalone line, or a change of
     file. A document's code blocks and frontmatter are skipped: they are not the author's prose.
@@ -1009,7 +1115,7 @@ def sentences(source):
                 fenced, text = not fenced, None
             elif fenced:
                 text = None
-        if text is not None and (IGNORE_MARKER in line or MACHINE_TAG.match(line)):
+        if text is not None and ((IGNORE_MARKER in line and not read_marked) or MACHINE_TAG.match(line)):
             text = None
         standalone = bool(text and text.strip() and STANDALONE.match(text)
                           and not span_open(block))
@@ -1025,15 +1131,46 @@ def sentences(source):
     yield from block_sentences(block_path, block)
 
 
+# What a diff is asked for beside its selection: the paths under `a/` and `b/` as git holds them, and git's own patch.
+# A repository's configuration may set another prefix (`diff.mnemonicPrefix`, `diff.noprefix`), quote a path outside
+# ASCII or hand the diff to a program, and each of those leaves the readers without a path to report under.
+GIT_DIFF = ("-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff",
+            "--src-prefix=a/", "--dst-prefix=b/")
+
+
+def refuse(what, why):
+    """End the run at 2: what it needed did not read, and a run without it reads as a clean one."""
+    print(f"prose-check: {what}, so the check did not run:\n{why}", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def git_output(*args):
+    """The stdout of `git <args>`. A git that fails, or that the host does not have, ends the run
+    at 2 with its diagnostic, since its empty output reads as a diff without a change, or as
+    a revision without the file."""
+    try:
+        done = subprocess.run(["git", *args], capture_output=True, check=False)
+    except OSError as exc:
+        refuse("cannot run git", str(exc))
+    if done.returncode != 0:
+        refuse(f"git exited {done.returncode}", done.stderr.decode(errors="replace").rstrip())
+    return done.stdout.decode(errors="ignore")
+
+
+def git_diff(*selection):
+    """The patch `git diff <selection>` prints. The repository is asked for first: outside one
+    `git diff` compares two paths, and answers a revision or `--cached` with its usage text."""
+    git_output("rev-parse", "--git-dir")
+    return git_output(*GIT_DIFF, *selection)
+
+
 def staged_lines():
     """Yield (path, line number, line) for every line this commit adds, from the index."""
-    diff = subprocess.run(
-        ["git", "diff", "--cached", "-U0", "--no-color", "--diff-filter=ACM"],
-        capture_output=True, text=True, check=False).stdout
+    diff = git_diff("--cached", "-U0", "--diff-filter=ACM")
     path, number = None, 0
     for line in diff.splitlines():
         if line.startswith("+++ b/"):
-            path, number = line[6:], 0
+            path, number = line[6:].rstrip("\t"), 0  # git closes a name holding a space with a tab
         elif line.startswith("@@"):
             hunk = re.search(r"\+(\d+)", line)
             number = int(hunk.group(1)) - 1 if hunk else 0
@@ -1042,70 +1179,419 @@ def staged_lines():
             yield path, number, line[1:]
 
 
-def diff_hunks(revisions):
-    """Yield (path, removed prose lines, added prose lines) for each hunk of a diff."""
-    command = ["git", "diff", "--no-color", "--diff-filter=M", "-U0"]
-    command += revisions.split() if revisions else ["--cached"]
-    diff = subprocess.run(command, capture_output=True, text=True, check=False).stdout
-    path, removed, added = None, [], []
-    for line in diff.splitlines():
-        if line.startswith("diff --git") or line.startswith("@@"):
-            if path:
-                yield path, removed, added
-            removed, added = [], []
+# More context than a file has lines, so a diff prints both sides of a rewritten file whole. A phrase wraps across two
+# lines and a sentence across several, and a hunk holds the changed lines alone.
+WHOLE_FILE = 10 ** 9
+
+
+def compared_sides(revisions):
+    """Yield (path, old lines, new lines) for each file a diff rewrites, each side whole and each
+    line a (path, line number, line)."""
+    patch = git_diff(f"-U{WHOLE_FILE}", "--diff-filter=M", *(revisions.split() or ["--cached"]))
+    path, old, new, old_left, new_left = None, [], [], 0, 0
+    for line in patch.split("\n"):
+        if old_left or new_left:
+            mark = line[:1]
+            if mark == "\\":  # `\ No newline at end of file` is git's line, not the file's
+                continue
+            if mark != "+":
+                old.append((path, len(old) + 1, line[1:]))
+                old_left -= 1
+            if mark != "-":
+                new.append((path, len(new) + 1, line[1:]))
+                new_left -= 1
+        elif line.startswith("diff --git"):
+            if old or new:
+                yield path, old, new
+            path, old, new = None, [], []
         elif line.startswith("+++ b/"):
-            path = line[6:]
-        elif line.startswith("-") and not line.startswith("---") and path:
-            removed.append(line[1:])
-        elif line.startswith("+") and not line.startswith("+++") and path:
-            added.append(line[1:])
-    if path:
-        yield path, removed, added
+            path = line[6:].rstrip("\t")
+        elif line.startswith("@@"):
+            counts = re.match(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", line)
+            old_left, new_left = (int(count or 1) for count in counts.groups())
+    if old or new:
+        yield path, old, new
 
 
 def _singular(term):
-    """The unmarked form of a term, so an inflection alone does not read as a dropped claim.
-
-    The `-es` endings need more than a dropped `s`, the same ones `base_form` names: `searches`
-    reduced to `searche` would never match the `search` on the other side of the diff, and the
-    verb would report as dropped on every rewrite that only changed its number.
-
-    A term that is not a word is returned as it stands. A mode does not take a plural, and the `s`
-    that ends `g+s` is the setgid bit, so reducing it would compare a claim about setgid against
-    one about `g+` and report a bit that never moved.
-    """
-    if not term.isalpha():
-        return term
+    """The unmarked form of a term: `searches` -> `search`, `secrets` -> `secret`."""
     if term.endswith(_ES_ENDINGS):
         return term[:-2]
     return term[:-1] if term.endswith("s") and not term.endswith("ss") else term
 
 
-def hunk_prose(path, lines):
-    """The prose each of these diff lines carries, skipping the ones that carry none."""
-    for line in lines:
-        text, _ = (line, None) if is_prose_file(path) else source_prose(line, None)
-        if text:
-            yield text
+# THE LAYER A FACT IS READ AT decides who still has it. A session has the always-loaded page in every conversation,
+# a path-scoped one while a matching file is open, and a source comment once it opens the file, so a fact moved
+# from the first to the last is stated in the repository and absent where an agent acts on it. In the order
+# of availability, least first: of the passages that state a fact equally, a finding names the most available one.
+LAYERS = ("source comment", "man page", "document", "skill", "path-scoped", "always-loaded")
+ROOT_ROUTER = ("CLAUDE.md", "AGENTS.md", ".claude/CLAUDE.md")
 
 
-def vocabulary(path, lines, pattern, singularize=False, normalize=None):
-    """The matches of `pattern` in the prose among these lines, lowercased.
+def layer_of(path, lines):
+    """The layer the text of `path` is read at. A rule file is always loaded where its frontmatter
+    does not name the `paths:` it is scoped to."""
+    if path in ROOT_ROUTER:
+        return "always-loaded"
+    if path.endswith(INVARIANT_LAYER):
+        return "path-scoped"
+    if ".claude/rules/" in "/" + path and path.endswith(".md"):
+        front = lines[1:next((number for number, line in enumerate(lines) if number and FRONTMATTER_FENCE.match(line)),
+                             1)] if lines and FRONTMATTER_FENCE.match(lines[0]) else []
+        return "path-scoped" if any(line.startswith("paths:") for line in front) else "always-loaded"
+    if AGENT_DOCUMENT.search(path):
+        return "skill"
+    if path.endswith(MAN_PAGE):
+        return "man page"
+    return "document" if is_prose_file(path) else "source comment"
 
-    `normalize` folds forms that carry one claim onto a single token, so a rewrite between those
-    forms does not produce a finding while dropping the claim does.
+
+def compared_tip(revisions):
+    """What the diff `revisions` names compares the old side to: `--cached` for the index, None for
+    the working tree, or the later commit, as git resolves the argument."""
+    selection = revisions.split() or ["--cached"]
+    selection = selection[:selection.index("--")] if "--" in selection else selection
+    if "--cached" in selection or "--staged" in selection:
+        return "--cached"
+    commits = git_output("rev-parse", "--revs-only", *selection).split()
+    named = [commit for commit in commits if not commit.startswith("^")]
+    if len(named) < len(commits):  # a range prints its later end first, and `^` before what it leaves out
+        return named[0]
+    return named[1] if len(named) > 1 else None
+
+
+def tip_files(tip):
+    """Yield (path from the repository root, lines) for each text file the compared tip holds, an
+    untracked file of the working tree included. A file this checker does not read is left out."""
+    if tip is None:
+        root = git_output("rev-parse", "--show-toplevel").rstrip("\n")
+        listed = git_output("-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+        for path in sorted(set(listed.split("\0")) - {""}):
+            place = os.path.join(root, path)
+            if os.path.isfile(place) and not os.path.islink(place) and not is_binary_file(place):
+                yield from _readable(path, "".join(line + "\n" for _, _, line in file_lines([place])))
+        return
+    listing = ("ls-files", "-s", "-z", "--full-name", ":/") if tip == "--cached" else (
+        "ls-tree", "-r", "-z", "--full-tree", tip)
+    # `<mode> <sha> <stage>` in the index and `<mode> <type> <sha>` in a tree; a link's and a submodule's mode do not
+    # open with 100.
+    blobs = []
+    for entry in git_output(*listing).split("\0"):
+        if entry.startswith("100"):
+            fields, path = entry.split("\t", 1)
+            blobs.append((path, max(fields.split()[1:], key=len)))
+    with tempfile.TemporaryFile() as names:
+        names.write("".join(blob + "\n" for _, blob in blobs).encode())
+        names.seek(0)
+        process = subprocess.Popen(["git", "cat-file", "--batch"], stdin=names, stdout=subprocess.PIPE)
+        with process.stdout as output:
+            for path, blob in blobs:
+                header = output.readline().split()  # `<sha> blob <size>`, or `<sha> missing`
+                if len(header) != 3:
+                    process.kill()
+                    refuse(f"git does not hold {path}", f"object {blob} is missing")
+                data = output.read(int(header[2]) + 1)[:-1]
+                if b"\0" not in data[:BINARY_SNIFF]:
+                    yield from _readable(path, data.decode(errors="ignore"))
+        if process.wait() != 0:
+            refuse(f"git cat-file exited {process.returncode}", "the files of the compared side were not read")
+
+
+def _readable(path, text):
+    """Yield (path, lines) for a file the checker reads: not a licence text or a generated file."""
+    lines = text.splitlines()
+    if not is_license_text(path) and not any(IGNORE_FILE_MARKER.match(line) for line in lines):
+        yield path, lines
+
+
+# Words an English sentence holds whatever it is about, so sharing one does not tie two sentences together.
+COMMON_WORDS = frozenset("""a about after again all also an and any are as at be because been before being between both
+    but by can could did do does down during each either every for from had has have if in instead into is it its more
+    most must neither no nor not of off on once one only onto or other out over own per rather same shall should since
+    so such than that the their them then there these they this those through to two under unless until up via was were
+    what when where which while who whose will with without would""".split())
+CONTENT_WORD = re.compile(r"[a-z0-9_<$][\w./:<>@$-]*")
+INFLECTION = re.compile(r"(?<=[a-z]{3})(?:es|ed|ing|e|(?<!s)s)$")
+_content_cache = {}
+
+
+def content_words(text):
+    """The words of `text` that say what it is about, each without its ending and cut to six
+    characters, so `reads`, `reading` and `read` are one word."""
+    if text not in _content_cache:
+        _content_cache[text] = frozenset(
+            INFLECTION.sub("", word.rstrip(".:-"))[:6] for word in CONTENT_WORD.findall(text.lower())
+            if len(word) > 2 and word not in COMMON_WORDS)
+    return _content_cache[text]
+
+
+def modal_terms(text):
+    """(modal, start, end) for each modal `text` holds, a contraction as its long form."""
+    return [(_modal(match.group(0).lower()), *match.span())
+            for match in outside_names(MODALITY.finditer(text), text)]
+
+
+# Measured on ai-tools-base, over a rewrite of 125 files whose 22 losses of a boundary fact a reviewer had listed.
+# Comparing the set of terms in each hunk reported 507 findings, with none for 10 of the losses and one for another term
+# alone for 6. Comparing sentences reports the 22, in 498 clauses, 204 of them where the hunks had not reported. Of 40
+# such clauses, drawn while `pinned` and `owns` were terms and read against the new text, 8 stated a boundary fact
+# the file had lost, 23 a detail its destination settled, and 9 a claim that still stood. The narrowings that came
+# of it, each kept because it loses none of the 22:
+#
+#   - A carrier is a sentence the rewrite wrote. With every sentence of the new side as a candidate, an unrelated one
+#     cancelled a repeated term, which is the hunk's own defect.
+#   - A term inside a name is not a claim. A list of file names reported each word in them.
+#   - An ordinary word alone needs a limit beside it. `read`, `list` and `write` reported 121 clauses alone, most
+#     of them of the form `the file's header lists them`.
+#
+# Three widenings were declined: the term `pinned`, which reported tests that pin a value; the form `owns`, a file
+# that owns a rule; and holding every repeated term, rather than a modal alone, to the words beside it, which added 62
+# clauses for one of the losses, and the modals alone report that one.
+#
+# Two limits stand. A carrier stands for a sentence by the words they share, so a refusal the same rewrite gives another
+# component can carry the first one's; and a plain negation is not a modal, so its loss does not report.
+#
+# How much of a sentence another has to share before it is read as carrying the same claim: three content words
+# and a third of the shorter sentence's. A rewrite splits a sentence or folds it into its neighbour, so up to three
+# carriers are read together.
+CARRIER_WORDS = 3
+CARRIER_SHARE = 0.34
+CARRIERS = 3
+# A term the carrier still states elsewhere counts as lost where a run of at least this many words went with it:
+# `refuses a link, and refuses a pipe` tidied to `refuses a link and a pipe` drops one word,
+# where `and an expired signature` drops the case.
+REPEATED_RUN = 4
+# The words on each side of a modal that say which claim it belongs to.
+CLAIM_REACH = 4
+# The words a sentence uses in passing as often as for a claim: `the file's header lists them`. A clause that lost these
+# alone is reported where a limit governs it, which may stand outside the cut: `may not read or write` restated
+# as `may not read`.
+ORDINARY_WORDS = frozenset(("read", "write", "list", "search", "map", "append", "connect", "token"))
+LIMIT = re.compile(r"\b(?:not|no|nor|never|cannot|without|neither|none|only|may|must|den(?:y|ies|ied)"
+                   r"|refus(?:es?|ed|al))\b|n[’']t\b", re.I)
+# The share of a lost clause a passage of another file states where it is named as the destination: with the sentences
+# on each side of it, and alone. The second holds the finding to the sentence that states the fact.
+PASSAGE_SHARE = 0.6
+SENTENCE_SHARE = 0.4
+# The words quoted on each side of a lost clause, and the longest clause quoted whole.
+QUOTED_CONTEXT = 6
+QUOTED_CLAUSE = 45
+
+
+def carriers_of(sentence, candidates):
+    """The sentences among `candidates` that carry part of `sentence`, as (line, sentence), in order."""
+    words, scored = content_words(sentence), []
+    for number, candidate in candidates:
+        theirs = content_words(candidate)
+        shared = len(words & theirs)
+        if (shared and shared >= min(CARRIER_WORDS, len(words))
+                and shared >= CARRIER_SHARE * min(len(words), len(theirs))):
+            scored.append((-shared, number, candidate))
+    return sorted((number, candidate) for _, number, candidate in sorted(scored)[:CARRIERS])
+
+
+def token_spans(text):
+    """(word without its punctuation and markup, start, end) for each token of `text`."""
+    return [(match.group(0).strip("`*_.,;:()[]{}\"'!?|—–").lower() or match.group(0), *match.span())
+            for match in re.finditer(r"\S+", text)]
+
+
+def lost_runs(tokens, carried_tokens):
+    """The runs of `tokens` the carriers do not hold in order, as (first, last) token indexes. A
+    single common word both sides hold does not end a run."""
+    gone = [True] * len(tokens)
+    matcher = SequenceMatcher(None, [word for word, _, _ in tokens],
+                              [word for word, _, _ in carried_tokens], autojunk=False)
+    for first, _, size in matcher.get_matching_blocks():
+        word = tokens[first][0] if size else ""
+        if size > 1 or (len(word) > 3 and word not in COMMON_WORDS):
+            gone[first:first + size] = [False] * size
+    runs = []
+    for index, lost in enumerate(gone):
+        if not lost:
+            continue
+        if runs and index - runs[-1][1] <= 2:
+            runs[-1][1] = index
+        else:
+            runs.append([index, index])
+    return runs
+
+
+def words_around(tokens, start, end):
+    """The content words within CLAIM_REACH tokens of the characters `start` to `end`."""
+    inside = [index for index, (_, first, last) in enumerate(tokens) if first < end and start < last]
+    around = tokens[max(0, inside[0] - CLAIM_REACH):inside[0]] + tokens[inside[-1] + 1:inside[-1] + 1 + CLAIM_REACH]
+    return content_words(" ".join(word for word, _, _ in around))
+
+
+def says_more(tokens, first, last, within):
+    """True where the run of tokens `first` to `last` drops a case along with a repeated term: it is
+    REPEATED_RUN words long, and one that says what it is about stands outside `within`."""
+    others = [word for word, start, end in tokens[first:last + 1]
+              if not any(start < right and left < end for left, right in within)]
+    return last - first + 1 >= REPEATED_RUN and bool(content_words(" ".join(others)))
+
+
+def lost_terms(found, tokens, held, held_tokens, runs):
+    """Yield (term, run) for each term of `found` its carriers do not state, at each run of lost
+    words that holds it.
+
+    A term the carriers hold as often as the sentence did is kept. A modal is kept only beside
+    a word it stood beside, since `never` says nothing without its claim: a sentence folded into
+    its neighbour can hold the neighbour's `never` alone.
     """
-    found = set()
-    for text in hunk_prose(path, lines):
-        for match in pattern.finditer(text):
-            word = _singular(match.group(0).lower()) if singularize else match.group(0).lower()
-            found.add(normalize(word) if normalize else word)
-    return found
+    places, theirs = defaultdict(list), defaultdict(list)
+    for term, *span in found:
+        places[term].append(span)
+    for term, *span in held:
+        theirs[term].append(span)
+    for term, spans in places.items():
+        missing = len(spans) - len(theirs[term])
+        for first, last in runs:
+            within = [span for span in spans if tokens[first][1] < span[1] and span[0] < tokens[last][2]]
+            if not within or (theirs[term] and not says_more(tokens, first, last, within)):
+                continue
+            if missing > 0 or (MODALITY.fullmatch(term) and not any(
+                    words_around(tokens, *span) & words_around(held_tokens, *other)
+                    for span in within for other in theirs[term])):
+                yield term, (first, last)
+                missing -= len(within)
 
 
-def context_line(lines, needle):
-    """The first of these lines carrying `needle`, for the report."""
-    return next((line.strip() for line in lines if needle in line.lower()), "")
+def narrowed_nouns(sentence, carried):
+    """`secrets -> secret` for each plural of the sentence its carriers hold in the singular alone."""
+    was, now = ({match.group(0).lower() for match in NARROWABLE_TERMS.finditer(side)} for side in (sentence, carried))
+    return [f"{term} -> {_singular(term)}" for term in sorted(was - now) if _singular(term) in now - {term}]
+
+
+def quoted_clause(sentence, tokens, run):
+    """The lost clause inside its sentence, marked as `git diff --word-diff` marks a removal."""
+    first, last = run
+    clause = sentence[tokens[first][1]:tokens[min(last, first + QUOTED_CLAUSE - 1)][2]]
+    clause += " ..." if last - first >= QUOTED_CLAUSE else ""
+    before = sentence[tokens[max(0, first - QUOTED_CONTEXT)][1]:tokens[first][1]]
+    after = sentence[tokens[last][2]:tokens[min(len(tokens) - 1, last + QUOTED_CONTEXT)][2]]
+    return f"{before}[-{clause}-]{after}"
+
+
+def without_sentences(side, counted):
+    """The (line, sentence) pairs of `side`, less as many of each sentence as `counted` holds."""
+    left, rest = Counter(counted), []
+    for number, sentence in side:
+        if left[sentence]:
+            left[sentence] -= 1
+        else:
+            rest.append((number, sentence))
+    return rest
+
+
+def governing_words(sentence, start):
+    """The words of `sentence` from the last clause boundary to `start`, where a limit that governs
+    the cut at `start` stands however long its object is."""
+    opened = max((match.end() for match in CLAUSE_BOUNDARY.finditer(sentence, 0, start)), default=0)
+    return sentence[opened:start] + " "
+
+
+LostClause = namedtuple("LostClause", "path line layer losses quote words carriers")
+Passage = namedtuple("Passage", "path line layer words near text around")
+
+
+def lost_clauses(path, old, new):
+    """Yield a LostClause for each run of words the new side of `path` lost with a boundary term, a
+    modal or a plural in it.
+
+    A sentence the new side holds unchanged, wrapped differently or in another place, is kept. Any
+    other is compared with the sentences the rewrite wrote that carry it, not with the whole side:
+    a term in an unrelated sentence does not stand for the claim. A sentence without a carrier is
+    lost whole.
+    """
+    layer = layer_of(path, [line for _, _, line in old])
+    before, after = ([(number, " ".join(text.split())) for _, number, text in sentences(side, read_marked=True)]
+                     for side in (old, new))
+    unchanged = Counter(text for _, text in before) & Counter(text for _, text in after)
+    removed, written = without_sentences(before, unchanged), without_sentences(after, unchanged)
+    for number, sentence in removed:
+        terms, modals = claim_terms(sentence), modal_terms(sentence)
+        if not terms and not modals:
+            continue
+        carriers = carriers_of(sentence, written)
+        carried = " | ".join(text for _, text in carriers)
+        tokens, carried_tokens = token_spans(sentence), token_spans(carried)
+        runs = lost_runs(tokens, carried_tokens)
+        by_run = defaultdict(list)
+        for kind, found, held in (("dropped", terms, claim_terms(carried)), ("weakened", modals, modal_terms(carried))):
+            for term, run in lost_terms(found, tokens, held, carried_tokens, runs):
+                by_run[run].append((kind, term))
+        for change in narrowed_nouns(sentence, carried) if carriers else ():
+            plural = sentence.lower().index(change.split(" ")[0])
+            at = next(index for index, (_, _, end) in enumerate(tokens) if end > plural)
+            by_run[next((tuple(run) for run in runs if run[0] <= at <= run[1]), (at, at))].append(("narrowed", change))
+        for (first, last), losses in sorted(by_run.items()):
+            clause = sentence[tokens[first][1]:tokens[last][2]]
+            around = sentence[tokens[max(0, first - QUOTED_CONTEXT)][1]:
+                              tokens[min(len(tokens) - 1, last + QUOTED_CONTEXT)][2]]
+            if {term for _, term in losses} <= ORDINARY_WORDS and not LIMIT.search(
+                    governing_words(sentence, tokens[first][1]) + around):
+                continue
+            words = content_words(clause)
+            if len(words) < CARRIER_WORDS + 1:  # too few to tell one passage from another: the words around them help
+                words = content_words(sentence[tokens[max(0, first - QUOTED_CONTEXT)][1]:
+                                               tokens[min(len(tokens) - 1, last + QUOTED_CONTEXT)][2]])
+            yield LostClause(path, number, layer, losses, quoted_clause(sentence, tokens, (first, last)), words,
+                             {line for line, _ in carriers})
+
+
+def passages_at(tip):
+    """The passages of the compared tip, and the indexes of the ones holding each content word. A
+    passage is one sentence, and `near` its words with its neighbours' on each side."""
+    passages, holding = [], defaultdict(list)
+    for path, lines in tip_files(tip):
+        layer = layer_of(path, lines)
+        found = [(number, " ".join(text.split())) for _, number, text in
+                 sentences(((path, number, line) for number, line in enumerate(lines, 1)), read_marked=True)]
+        for index, (number, text) in enumerate(found):
+            near = " ".join(other for _, other in found[max(0, index - 1):index + 2])
+            for word in content_words(near):
+                holding[word].append(len(passages))
+            passages.append(Passage(path, number, layer, content_words(text), content_words(near), text, near))
+    return passages, holding
+
+
+def stating_passages(clause, passages, holding, terms_cache):
+    """The passages that state `clause`, each with its rank.
+
+    Within its own file one takes the clause out of the report, so that is a sentence, other than
+    its carriers, that holds every content word and every term of it: the same words about
+    another account are another claim. In another file it is where a reader looks, so its
+    neighbours are read with it, half of the terms name it, and a word weighs by how few
+    passages hold it, since the words of every page do not tell one from another.
+    """
+    wanted = {term for _, term in clause.losses}
+    weight = {word: math.log(1 + len(passages) / (1 + len(holding.get(word, ())))) for word in clause.words}
+    total = sum(weight.values())
+    # A passage holding its share of the weight can miss every word but the rarest ones, so those name the candidates.
+    spare, rarest = (1 - PASSAGE_SHARE) * total, []
+    for word in sorted(clause.words, key=weight.get, reverse=True):
+        if spare < 0:
+            break
+        rarest.append(word)
+        spare -= weight[word]
+    for index in {index for word in rarest for index in holding.get(word, ())}:
+        passage = passages[index]
+        own = passage.path == clause.path
+        near, alone = (sum(weight[word] for word in clause.words & words) / total
+                       for words in (passage.near, passage.words))
+        if own:
+            if passage.line in clause.carriers or not clause.words <= passage.words:
+                continue
+        elif near < PASSAGE_SHARE or alone < SENTENCE_SHARE:
+            continue
+        if (index, own) not in terms_cache:
+            said = passage.text if own else passage.around
+            terms_cache[index, own] = {term for term, _, _ in claim_terms(said) + modal_terms(said)}
+        share = len(wanted & terms_cache[index, own]) / len(wanted)
+        if share == 1 or (share >= 0.5 and not own):
+            yield (share == 1, round(near, 1), round(alone, 1), LAYERS.index(passage.layer), passage)
 
 
 # What each kind of `--kept` finding asks the reader to do.
@@ -1117,30 +1603,27 @@ KEPT_HINTS = {
 
 
 def kept_findings(revisions):
-    """Report the three ways a rewrite changes a claim while looking like a wording change.
+    """Yield (path, old line, losses, quoted clause, layers) for each claim a rewrite changed while
+    looking like a wording change.
 
-    Each is reported, not decided: whether the new wording still rules out the same thing is a
-    question about two sets, which a regex cannot answer.
+    Each is reported, not decided: whether the new wording still rules out the same thing is
+    a question about two sets, which a regex does not answer. A clause another sentence of the same
+    file states is not reported, since its reader still has it. One that another file states is,
+    with the layer it moved to: that reader may not.
     """
-    for path, removed, added in diff_hunks(revisions):
-        was, now = (vocabulary(path, side, NARROWABLE_TERMS) for side in (removed, added))
-        singular_was, singular_now = (vocabulary(path, side, INVARIANT_TERMS, singularize=True)
-                                      for side in (removed, added))
-
-        for term in sorted(singular_was - singular_now):
-            yield path, "dropped", term, context_line(removed, term)
-
-        # A plural restated in the singular narrows the set the sentence is about. `does not carry any secrets` says
-        # the contents and the secrets do not intersect; `must not hold a secret` says one of them is absent. Only
-        # the first justifies the world-readable mode it was written to justify, so the number is the claim rather than
-        # a matter of taste.
-        for term in sorted(was - now):
-            if _singular(term) != term and _singular(term) in now:
-                yield path, "narrowed", f"{term} -> {_singular(term)}", context_line(removed, term)
-
-        for word in sorted(vocabulary(path, removed, MODALITY, normalize=_modal)
-                           - vocabulary(path, added, MODALITY, normalize=_modal)):
-            yield path, "weakened", word, context_line(removed, word)
+    clauses = [clause for path, old, new in compared_sides(revisions)
+               if not is_license_text(path) and not any(IGNORE_FILE_MARKER.match(line) for _, _, line in new)
+               for clause in lost_clauses(path, old, new)]
+    if not clauses:
+        return
+    passages, holding = passages_at(compared_tip(revisions))
+    terms_cache = {}
+    for clause in clauses:
+        stated = sorted(stating_passages(clause, passages, holding, terms_cache), key=lambda found: found[:4])
+        if any(passage.path == clause.path for *_, passage in stated):
+            continue
+        place = f"{stated[-1][-1].layer} ({stated[-1][-1].path}:{stated[-1][-1].line})" if stated else "unknown"
+        yield clause.path, clause.line, clause.losses, clause.quote, f"{clause.layer} -> {place}"
 
 
 def file_lines(paths):
@@ -1163,17 +1646,17 @@ def file_lines(paths):
 def revision_lines(paths, revision):
     """Yield (path, line number, line) for each path as <revision> holds it.
 
-    The path is passed as `<revision>:./<path>`, which git resolves against the current directory
-    instead of the repository root, so the same argument works from a subdirectory. A path
-    the revision does not hold yields nothing, which is what makes every finding in a file the branch
-    ADDED report as new.
+    git resolves the path against the current directory, so the same argument works from
+    a subdirectory. A path the revision does not hold yields nothing, which is what makes every
+    finding in a file the branch ADDED report as new. `git ls-tree` prints nothing for such a path
+    and fails for a revision that does not resolve.
     """
     for path in paths:
-        shown = subprocess.run(["git", "show", f"{revision}:./{path}"],
-                               capture_output=True, text=True, check=False)
-        if shown.returncode != 0:
+        entry = git_output("--literal-pathspecs", "ls-tree", "-z", revision, "--", path)
+        _, kind, blob = entry.split("\t")[0].split() if entry else (None, None, None)
+        if kind != "blob":
             continue
-        for number, line in enumerate(shown.stdout.splitlines(), 1):
+        for number, line in enumerate(git_output("cat-file", "blob", blob).splitlines(), 1):
             yield path, number, line
 
 
@@ -1230,8 +1713,10 @@ BACKTICK_SPAN = re.compile(r"(`+)(?:(?!\1).)+?\1")
 QUOTED_SPAN = re.compile(BACKTICK_SPAN.pattern + r"|\"[^\"]*\"")
 # An address is machine-read wherever it appears, and its own path and query carry the separators every pattern here
 # looks for: a link destination reports the filename it ends in, while a bug-tracker URL reports the identifier in its
-# query. Neither is a literal a reader types.
-URL = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s)]+")
+# query. Neither is a literal a reader types. It ends at a backtick, which closes the code span an address stands
+# in: read as a part of the address, it left the span open to the next one, and the prose between them was taken
+# for code.
+URL = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s)`]+")
 # A doc-comment format marks its own literals, and the mark is that format's rather than Markdown's: `<c>`
 # and a `cref`/`name` reference in an XML doc comment, `{@code}` and `{@link}` in Javadoc. A literal marked that way is
 # marked, so it is read past exactly as a backticked span is -- reporting it would ask a C# or Java file to carry
@@ -1353,9 +1838,9 @@ PATH_CHECKS = [
 #                      a reftag link's generated destination. A row or a fence is read past a
 #                      blockquote's `>` prefix.
 #
-# Where a line BREAKS is the formatter's to decide, not this checker's: a formatter fills a comment and a page
-# at the column `--print-width` names, so a report per break would prompt a reader about a line a tool rewrites in bulk.
-# What is measured here is the width alone.
+# Where a line BREAKS is the formatter's to decide: it fills a comment and a page at the column `--print-width` names.
+# These checks measure what a fill leaves, so each break they report is one a rewrite in bulk moves, or one a writer
+# rewords.
 #
 # `--config-header`: A CONFIG FILE'S HEADER IS READ IN A TERMINAL AND NEVER REFLOWED. An operator's config file --
 # a seeded header, a shipped template -- is read as-is, so its prose holds to a fixed width (72 columns, the RFC text
@@ -1469,6 +1954,171 @@ def document_line_findings(source, width):
                    f"wrap the line at {column} columns", stripped.strip())
 
 
+# `--tie-list FILE` adds a third line check to `--wrap`:
+#
+#   tie-ending         a line of a paragraph that ends on a tie word -- an article, a conjunction,
+#                      a preposition, a wh-word -- and that the paragraph continues on the next
+#                      line. The word belongs to what follows it, and a reader meets it alone.
+#
+# The words are the formatter's, and FILE is where it keeps them: the `ai-tools-tie-words` constant
+# of `ai-tools-fill.el` in ai-tools-assets-tools, read as that repository's Markdown filler reads it, so the set has one
+# home. A file without a whole list ends the run at 2 before a path is read, and a `--wrap` run without the option says
+# so on stdout, since either would otherwise read as a paragraph checked and found clean.
+#
+# A paragraph here is one a filler fills, so that a finding is a break a fill can move. A paragraph's last line ends
+# where the text does. A table, a fenced or indented block, a heading, a docstring, a list drawn in columns, a directive
+# and a config header's field line are left as written, and a break inside a code span is the span's. A tie word
+# before a unit wider than the column stays where it is through a fill and still reports: the line reads the same way,
+# and the fix is to reword it. Measured on ai-tools-base, 352 files: 216 findings before a fill at its pinned formatter,
+# 207 of them moved by it with none it moved unreported, and 9 left.
+TIE_LIST = re.compile(r"\(defconst ai-tools-tie-words\s*'\(((?:\s*\"[a-z]+\")+)\s*\)")
+TIE_LIST_WORDS = 10  # fewer is a list cut short, which would report a clean paragraph for want of a word
+TIES_UNCHECKED = "prose-check: tie endings were not checked; --tie-list FILE names the file that holds the tie words"
+
+
+def tie_words(path):
+    """The tie words the file at `path` holds. A file that does not read, or does not hold a whole
+    list, ends the run at 2."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            found = TIE_LIST.search(handle.read())
+        words = frozenset(re.findall(r'"([a-z]+)"', found.group(1))) if found else frozenset()
+        reason = "it does not hold a whole `ai-tools-tie-words` list"
+    except (OSError, UnicodeDecodeError) as exc:
+        words, reason = frozenset(), str(exc)
+    if len(words) < TIE_LIST_WORDS:
+        refuse(f"cannot read the tie list {path}", reason)
+    return words
+
+
+def is_tie(word, ties):
+    """True where a line may not end on `word`: a tie word, whatever punctuation follows it but
+    the mark that closes a sentence, which stays on the word and keeps it out of the list."""
+    return re.sub(r"[,;:)\"'`]+$", "", word).lower() in ties
+
+
+# A comment line a filler may fill, as its marker, the spaces after it and its text; and the text it leaves, which ends
+# the paragraph before it: a directive or a marker another tool reads, a contract or field line, a commented setting,
+# a lone token, a line holding a column of two spaces or more, one opening or closing a verbatim region, and a rule.
+COMMENT_TEXT = re.compile(r"^(\s*(?:#|//))( +)(\S.*)$")
+COMMENT_LEFT = re.compile(
+    r"(?:!|shellcheck\b|noqa\b|pylint:|type:|pragma\b|SPDX-|ref-index:|prose-check:"
+    r"|args:|stdout:|stderr:|returns?:|\$\d+\s|Values:|Defaults?:|[a-z_]\w*=|\S+$"
+    r"|.*[^\s.!?] {2,}\S|.*(?:<!\[CDATA\[|<pre\b|\]\]>|</pre>))", re.I)
+RULE_RUN = re.compile(r"[-=_*─━]{3,}")
+VERBATIM = re.compile(r"(<!\[CDATA\[|<pre\b)|(\]\]>|</pre>)", re.I)
+VERTICAL_RULE = re.compile(r"[|│┃║]")
+DASH_COLUMN = re.compile(r" -- ")
+SENTENCE_END = re.compile(r"[.:!?][\])\"'`]*\s*$")
+# The head of a doc comment's contract, `name <args> : text` or `name <args> -- text`, whose continuation lines hang
+# under it at one deeper indent.
+CONTRACT_HEAD = re.compile(r"[A-Za-z_]\S*(?: \S+)*? (?::|--) \S")
+
+
+def comment_paragraphs(lines):
+    """The paragraphs of one source file's `#` and `//` comments, each a list of (number, text).
+    `lines` is the file's (number, line, whether it is a comment line) in order."""
+    fenced, verbatim, run, runs, last = False, 0, [], [], None
+    for number, line, comment in lines:
+        match = COMMENT_TEXT.match(line.rstrip()) if comment else None
+        text = match.group(3) if match else ""
+        fence = bool(FENCE.match(text))
+        left = (not match or fenced or fence or verbatim or COMMENT_LEFT.match(text)
+                or RULE_RUN.search(BACKTICK_SPAN.sub(" ", text)))
+        if run and (left or number != last + 1 or match.group(1) != run[0][1]):
+            runs.append(run)
+            run = []
+        if not left and (run or len(match.group(2)) == 1):  # a deeper line does not open a paragraph
+            run.append((number, match.group(1), len(match.group(2)), text))
+        fenced ^= fence
+        for opens, _ in VERBATIM.findall(line):
+            verbatim = verbatim + 1 if opens else max(0, verbatim - 1)
+        last = number
+    for run in runs + ([run] if run else []):
+        deeper = {spaces for _, _, spaces, _ in run[1:]}
+        hangs = len(deeper) == 1 and CONTRACT_HEAD.match(run[0][3])
+        if (deeper <= {1} or hangs) and not is_drawn([" " * spaces + text for _, _, spaces, text in run]):
+            yield [(number, text) for number, _, _, text in run]
+
+
+def is_drawn(texts):
+    """True where two neighbouring lines hold a vertical rule at one column, or a ` -- ` column that
+    a line opening a sentence starts: a table or a list, whose breaks are placed."""
+    rules, dashes, opens = set(), set(), True
+    for text in texts:
+        verticals = {match.start() for match in VERTICAL_RULE.finditer(text)}
+        every = {match.start() for match in DASH_COLUMN.finditer(text)}
+        dash = every if opens else every & dashes
+        if verticals & rules or dash & dashes:
+            return True
+        rules, dashes, opens = verticals, dash, bool(SENTENCE_END.search(text))
+    return False
+
+
+# A document line that is a block of its own, or that a break is placed on: a thematic break or a setext underline,
+# an HTML declaration or an anchor, an alert line, and a line whose two trailing spaces are a hard break.
+DOCUMENT_BLOCK = re.compile(r"^\s*(?:(?:[-*_][ \t]*){3,}$|=+\s*$|<(?:!|\?|/?a\b)|\[![A-Z]+\]\s*$)|\S {2,}$")
+
+
+def document_paragraphs(lines):
+    """The paragraphs of one Markdown page, each a list of (number, text): a paragraph, a list item
+    with its continuation, and a quoted paragraph. `lines` is the page's (number, line) in order."""
+    state, in_comment, paragraph, quote, last = document_state(), False, [], "", None
+    for number, line in lines:
+        if last is not None and number != last + 1:  # the lines a commit adds have gaps the state never saw
+            state = document_state()
+            yield paragraph
+            paragraph = []
+        last = number
+        prose = document_prose(number, line, state) is not None and not state["front"]
+        in_comment, commented = (("-->" not in line, True) if in_comment or (prose and HTML_COMMENT_OPEN.match(line))
+                                 else (False, False))
+        match = QUOTE_PREFIX.match(line)
+        prefix = match.group(0) if match else ""
+        text = line[len(prefix):]
+        item = LIST_MARKER.match(text)
+        block = (not prose or commented or not text.strip() or DOCUMENT_TABLE.match(text)
+                 or DOCUMENT_HEADING.match(text) or DOCUMENT_BLOCK.search(text) or IGNORE_MARKER in line
+                 or (item and prefix))  # an item inside a quote is left as written
+        if block or item or prefix != quote:
+            yield paragraph
+            paragraph = []
+        if not block:
+            paragraph.append((number, text[item.end():] if item else text))
+        quote = prefix
+    yield paragraph
+
+
+def tie_findings(source, ties):
+    """A line of a paragraph that ends on a tie word and that the paragraph continues."""
+    by_path = {}
+    for path, number, line in source:
+        by_path.setdefault(path, []).append((number, line))
+    for path, lines in by_path.items():
+        if path == MESSAGE or path.endswith(MAN_PAGE):
+            continue
+        if is_prose_file(path):
+            paragraphs = document_paragraphs(lines)
+        else:
+            data, state, read = heredoc_lines((path, *entry) for entry in lines), None, []
+            for number, line in lines:
+                comment = state is None and bool(LINE_COMMENT.match(line)) and (path, number) not in data
+                if (path, number) not in data:
+                    _, state = source_prose(line, state)
+                read.append((number, line, comment))
+            paragraphs = comment_paragraphs(read)
+        raw = dict(lines)
+        for paragraph in paragraphs:
+            for index, (number, text) in enumerate(paragraph[:-1]):
+                # The Markdown filler moves a code span whole, so the last word of one is not a tie there.
+                words = BACKTICK_SPAN.sub(SPAN_PLACEHOLDER, text) if is_prose_file(path) else text
+                word = (words.split() or [""])[-1]
+                if (is_tie(word, ties) and IGNORE_MARKER not in raw[number]
+                        and not span_open(paragraph[:index + 1])):
+                    yield (path, number, "tie-ending", word,
+                           "carry the word to the next line, or reword where a fill leaves it", raw[number].strip())
+
+
 # `--print-width`: THE FORMATTER ASKS THE CHECKER FOR THE COLUMN. One line per path, `path<TAB>column<TAB>kind`,
 # so a formatter dispatches on the kind and fills at the column without holding a copy of the rule this file resolves.
 # `-` is the column where no line of the file is measured. The kinds, in the order they are decided:
@@ -1524,7 +2174,7 @@ def findings(source, checks, path_checks=()):
                 yield path, number, name, match.group(0), hint, sentence
 
 
-def selected_findings(source, checks, width, want_wrap):
+def selected_findings(source, checks, width, want_wrap, ties=None):
     """Yield every finding the selected checks report for one already-read source, in report order.
 
     One collector, not three loops, because `--new` runs the same selection twice:
@@ -1535,6 +2185,8 @@ def selected_findings(source, checks, width, want_wrap):
     if want_wrap:
         yield from comment_line_findings(source, width if width is not None else SOURCE_WIDTH)
         yield from document_line_findings(source, width)
+        if ties:
+            yield from tie_findings(source, ties)
 
 
 def main():
@@ -1555,6 +2207,9 @@ def main():
                         help="add the line checks: a source comment over --width columns, "
                              f"a Markdown line over {DOCUMENT_WIDTH} "
                              f"({AGENT_DOCUMENT_WIDTH} for an agent-facing page)")
+    parser.add_argument("--tie-list", metavar="FILE",
+                        help="with --wrap, report a line that ends on a tie word its paragraph continues "
+                             "after; FILE holds the words, as the formatter's ai-tools-fill.el does")
     parser.add_argument("--config-header", action="store_true",
                         help="read the paths as config-file headers: a line over --width "
                              "columns")
@@ -1581,17 +2236,23 @@ def main():
     _FORCE_WHOLE_FILE = args.force
     _BARE_PATH = path_pattern([root for root in args.path_roots.split(",") if root])
 
+    if args.tie_list is not None and (not args.wrap or args.kept is not None or args.config_header
+                                      or args.print_width):
+        parser.error("--tie-list applies to --wrap")
+
     if args.kept is not None:
-        count = 0
-        for path, kind, detail, context in kept_findings(args.kept):
-            if unread_file(path):
-                continue
-            count += 1
-            print(f"{path}: {kind} [{detail}] -- {KEPT_HINTS[kind]}")
-            print(f"    - {context[:110]}")
+        count = clauses = unstated = 0
+        for path, number, losses, quote, layers in kept_findings(args.kept):
+            clauses += 1
+            unstated += layers.endswith("-> unknown")
+            for kind, detail in losses:
+                count += 1
+                print(f"{path}:{number}: {kind} [{detail}] -- {KEPT_HINTS[kind]}")
+            print(f"    - {quote}")
+            print(f"    layer: {layers}")
         if count:
-            print(f"\n{count} finding(s). A rewrite changes the wording, not the claim. "
-                  f"A term that only moved to another hunk reports here too.")
+            print(f"\n{count} finding(s) in {clauses} clause(s), each at its line on the old side; {unstated} of them "
+                  f"without a passage found that states it now. A rewrite changes the wording, not the claim.")
         return 1 if count else 0
 
     modes = [args.staged, bool(args.message), bool(args.paths)]
@@ -1599,6 +2260,10 @@ def main():
         parser.error("give exactly one of --staged, --message FILE, or one or more paths")
     if args.new is not None and not args.paths:
         parser.error("--new REVISION reads one or more paths")
+    if args.new is not None and (args.config_header or args.print_width):
+        parser.error("--new does not apply to --config-header or --print-width")
+
+    ties = tie_words(args.tie_list) if args.tie_list is not None else None
 
     if args.print_width:
         if not args.paths:
@@ -1638,12 +2303,12 @@ def main():
     # is dropped here, which covers every reading mode at once.
     source = [item for item in source if not unread_file(item[0])]
 
-    reported = selected_findings(source, checks, args.width, args.wrap)
+    reported = selected_findings(source, checks, args.width, args.wrap, ties)
     if args.new is not None:
         baseline = [item for item in revision_lines(args.paths, args.new)
                     if not unread_file(item[0])]
         reported = added_findings(
-            list(reported), selected_findings(baseline, checks, args.width, args.wrap))
+            list(reported), selected_findings(baseline, checks, args.width, args.wrap, ties))
 
     count = 0
     for path, number, name, token, hint, text in reported:
@@ -1657,6 +2322,8 @@ def main():
         else:
             print(f"\n{count} finding(s). See the ai-tools-technical-writing skill; "
                   f"mark a deliberate example with '{IGNORE_MARKER}'.")
+    if args.wrap and ties is None:
+        print(TIES_UNCHECKED)
     return 1 if count else 0
 
 

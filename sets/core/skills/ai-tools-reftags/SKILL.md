@@ -45,11 +45,12 @@ A message code names a **situation**: a refusal that exits non-zero, a warning a
 the outcome a question produced. A question itself, a flow headline, and a per-tick progress line are renderings,
 and take none. The code is the identity a test asserts and the token a user types into a search engine when the message
 is on their screen, so it stays fixed through every rewording of the message: a rewrite keeps the code, and a new code
-is minted only for a new situation, with the old one retired. The index records the message's current first line beside
-the code and the word that emits it. Runtime output carries a reftag and no URL, Markdown link, or HTML anchor: a link
-in a log line is unresolvable in `journalctl` and ages faster than the code, where the reftag resolves
-through the index. A quoted string that opens with an expansion (`assert_msg MSG-F6Z3 "$out"`) does not name a message,
-so that site is a reference, which is how a test cites a code beside the output it captured.
+is minted only for a new situation, with the old one given up as [When to mint, and when the id
+stays](#when-to-mint-and-when-the-id-stays) states. The index records the message's current first line beside the code
+and the word that emits it. Runtime output carries a reftag and no URL, Markdown link, or HTML anchor: a link in a log
+line is unresolvable in `journalctl` and ages faster than the code, where the reftag resolves through the index.
+A quoted string that opens with an expansion (`assert_msg MSG-F6Z3 "$out"`) does not name a message, so that site is
+a reference, which is how a test cites a code beside the output it captured.
 
 ## When to mint, and when the id stays
 
@@ -68,11 +69,16 @@ all leave the id alone, because every citation and every log line already naming
 the principle survived is a judgement the writer makes**, by reading the old referent against the new one — a changed
 title is evidence and not the test, and a title reformulated over the same principle is no change at all.
 
-Retire an id when the referent leaves the tree, or when what it states has changed substantially enough that a reader
+Give an id up when the referent leaves the tree, or when what it states has changed substantially enough that a reader
 following an old citation would land on a different claim; that is a new referent, and it takes a new id. A retirement
 recorded beside a live row stating the same principle is the shape to look for: the id churned under a referent
 that survived, which spends the retired id and strands every reference made before the change. Where a draft mints an id
 and the writer reaches for the minter again over the same principle, the first id stands.
+
+**Where an id has been decides what giving it up means.** An id added on a branch and dropped before that branch merges
+is removed: the main line and the releases never held it, so it does not take a row in the retired file. An id
+on the main line or in a release is retired, since a log line or a document may already name it. A message that is only
+reworded, or widened to more failures of the same check, keeps its code.
 
 A document's own navigation does not take a reftag. A contents line and a jump to one of the document's sections are
 ordinary links, `[Upgrade behaviour](#upgrade-behaviour)`, whose text is the title and whose fragment is the heading's
@@ -110,9 +116,10 @@ A fenced block and a backticked span are not read, so a document may show a reft
 such a reftag as an example, which reserves its id. A line carrying `ref-index: ignore` is not read either, and a file
 carrying `ref-index: ignore-file` as a whole comment line is not read at all, which is how a test holds its fixtures.
 
-A reftag that leaves the tree is retired, and its id stays taken. `retire` appends each index row the tree no longer
-defines to a retired file, with the date and the release the tree is at, and `new` reads that file as well as the index;
-`generate` is stateless, so a repository runs `retire` ahead of it. A message code lands in a durable audit trail,
+A retired id stays taken. `retire` appends each index row the tree no longer defines to a retired file, with the date
+and the release the tree is at, and `new` reads that file as well as the index; `generate` is stateless, so a repository
+runs `retire` ahead of it. Given `--baseline` and the index of the branch's merge base, `retire` writes a row only
+for a reftag that index holds, and names each other one as dropped. A message code lands in a durable audit trail,
 and an id drawn again for another situation would make an old journal line resolve to the wrong one. The release column
 is what a row's age is counted in: a repository drops a row once its release is a few stable releases behind, by hand.
 The retired file is history: a session reads the index for current state and does not read the retired file.
@@ -124,6 +131,12 @@ alone opens history, which runs to the end of the file, and there a citation of 
 file carries the marker on the line before `%changelog`, so its scriptlets stay checked; a `CHANGELOG.md` carries
 `<!-- ref-index: history -->` under its title. An id that neither the tree nor the retired file defines is `undefined`
 in history too, so a mistyped code in a changelog is still caught.
+
+`retire` exits 1 when a line outside history cites a reftag it would record or drop, with a `still-cited` finding
+at each such line, and 2 when a file it reads cannot be read or the baseline is not a whole index. A refused run leaves
+the retired file as it was, whatever else it would have recorded. A `still-cited` finding at the emit call itself means
+the tool does not read that call as the definition, as when the message is reworded to open with an expansion: open it
+with literal text.
 
 A repository wraps the tool in a script of its own that names the files it reads and the index it writes, so the tool
 stays argument-driven and the paths are stated once, for a pre-commit hook, a test, and a developer's run alike.

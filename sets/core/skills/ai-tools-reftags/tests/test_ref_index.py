@@ -101,6 +101,13 @@ class RefIndexCase(unittest.TestCase):
             "tests/s.sh", 'out="$(chown_path /x 2>&1)"',
             'assert_msg MSG-M3N4 "${out}" "refuses a path outside the allowlist"')
 
+    def drop_code_citations(self):
+        """Rewrite the files citing src/s.sh's reftags without the citations, as a change that
+        removes the script does."""
+        self.fixture("src/t.sh", "# The refusal is driven in the unit test.")
+        self.fixture("docs/code.md", '[URI-O5P6]: https://example.invalid/spec "The spec"', "",
+                     "The spec [URI-O5P6](https://example.invalid/spec).")
+
     def write_index(self):
         self.write_section_targets()
         self.write_code_targets()
@@ -262,6 +269,40 @@ class CodeTargetTest(RefIndexCase):
         self.assertLine("| m3p8 | [MSG-M3P8](src/nested.sh) | no agent provides \\\"${launcher}\\\" "
                         "-- refusing to launch | src/nested.sh |  | refuse |", out)
 
+    def assertRows(self, expected, *lines):
+        """The index of a script holding `lines` has one row per `(reftag, name, cited by)`."""
+        self.fixture("src/line.sh", *lines)
+        self.fixture("src/named.sh", 'die MSG-N4P5 "named elsewhere"')
+        rc, out = self.run_ri("generate", "src/line.sh", "src/named.sh")
+        rows = [[cell.strip() for cell in line.split("|")] for line in out.splitlines()
+                if re.match(r"\| [a-z][0-9]", line)]
+        self.assertEqual([(re.sub(r"\[(.*)\].*", r"\1", row[2]), row[3], row[5]) for row in rows],
+                         expected)
+
+    def test_rest_of_a_line_is_read_after_a_definition(self):
+        named = ("MSG-N4P5", "named elsewhere", "src/line.sh")
+        self.assertRows([("MSG-A2B3", "first", ""), ("MSG-C4D5", "second", ""),
+                         ("MSG-N4P5", "named elsewhere", "")],
+                        'warn MSG-A2B3 "first"; die MSG-C4D5 "second"')
+        for line, target in (
+                ('warn MSG-A2B3 "first"  # see MSG-N4P5', ("MSG-A2B3", "first", "")),
+                ('warn MSG-A2B3 "refuses (MSG-N4P5)"',
+                 ("MSG-A2B3", "refuses (MSG-N4P5)", "")),
+                ("# FN-K2M3: prints MSG-N4P5", ("FN-K2M3", "prints MSG-N4P5", ""))):
+            with self.subTest(line=line):
+                self.assertRows([target, named], line)
+
+    def test_definition_shape_inside_a_message_defines_no_target(self):
+        self.assertRows([("MSG-A2B3", "run: x; die MSG-N4P5 'y'", ""),
+                         ("MSG-N4P5", "named elsewhere", "src/line.sh")],
+                        """warn MSG-A2B3 "run: x; die MSG-N4P5 'y'\"""")
+
+    def test_citation_after_a_continued_call_is_read_on_its_own_line(self):
+        self.fixture("src/line.sh", "assert_msg MSG-N4P5 \\", '    "$out"  # see MSG-N6P7')
+        self.fixture("src/named.sh", 'die MSG-N4P5 "named elsewhere"')
+        rc, out = self.run_ri("check", "src/line.sh", "src/named.sh")
+        self.assertEqual(re.findall(r"^(\S+): undefined", out, re.M), ["src/line.sh:2"])
+
     def test_message_emitted_twice_is_a_duplicate(self):
         self.write_code_targets()
         self.fixture("src/twice.sh", 'warn MSG-M3N4 "a second situation under the same code"')
@@ -343,6 +384,20 @@ class GenerateTest(RefIndexCase):
         self.assertIn("| system bootstrap: unknown scope (--scope minimal\\|full) |",
                       self.read("pipe-retired.md"))
 
+    def test_address_holding_a_parenthesis_round_trips_through_generate_where_and_retire(self):
+        # Read as ending at its first `)`, the address leaves the whole link standing as the row's
+        # reftag, so `where` does not find it and `retire` records a URI the files still define.
+        self.fixture("docs/uri.md", '[URI-Q4Q6]: https://example.invalid/a_(b) "The spec"')
+        self.run_ri("generate", "docs/uri.md", "--out", "uri-index.md")
+        self.assertLine("| q4q6 | [URI-Q4Q6](https://example.invalid/a_(b)) | The spec "
+                        "| docs/uri.md |  |  |", self.read("uri-index.md"))
+        rc, out = self.run_ri("where", "URI-Q4Q6", "--index", "uri-index.md")
+        self.assertLine("docs/uri.md:1 (1 lines) The spec", out)
+        rc, out = self.run_ri("retire", "docs/uri.md", "--index", "uri-index.md",
+                              "--retired", "uri-retired.md")
+        self.assertEqual((rc, out), (0, ""))
+        self.assertFalse((self.root / "uri-retired.md").exists())
+
     def test_tree_without_reftags_is_a_valid_index(self):
         self.fixture("empty.md")
         rc, out = self.run_ri("generate", "empty.md")
@@ -399,6 +454,7 @@ class RetireTest(RefIndexCase):
     def setUp(self):
         super().setUp()
         self.write_index()
+        self.drop_code_citations()
         # Drawn before the run so a run crossing midnight is not misread.
         self.today = datetime.date.today().isoformat()
         self.rc, self.out = self.run_ri(*self.RETIRE_ARGS, "--release", "0.16.0")
@@ -426,6 +482,198 @@ class RetireTest(RefIndexCase):
         self.assertRegex(out, re.compile(r"^MSG-[A-Z][0-9][A-Z][0-9]$", re.M))
 
 
+class RetireRefusalCase(RefIndexCase):
+    """`retire` decides the whole run before it writes, so a refusal does not announce a reftag and
+    leaves the retired file absent, or as it was."""
+
+    EARLIER = "| q8r9 | MSG-Q8R9 | retired before | src/old.sh |  | die | 2026-01-02 | 0.1.0 |\n"
+
+    def setUp(self):
+        super().setUp()
+        self.fixture("src/gone.sh", 'die MSG-G2N3 "no longer emitted"')
+        self.fixture("src/kept.sh", 'die MSG-K4P5 "still emitted"')
+        self.run_ri("generate", "src/gone.sh", "src/kept.sh", "--out", "index.md")
+
+    def retire(self, *args, retired="retired.md"):
+        return self.run_ri("retire", *args, "--index", "index.md", "--retired", retired)
+
+    def assertRefuses(self, status, *args):
+        """Drive `retire` without a retired file and beside one; return the second run's output."""
+        retired = self.root / "retired.md"
+        self.assertFalse(retired.exists())
+        rc, out = self.retire(*args)
+        self.assertEqual(rc, status, out)
+        self.assertNotAnnounced(out)
+        self.assertFalse(retired.exists())
+        retired.write_text(self.EARLIER, encoding="utf-8")
+        rc, out = self.retire(*args)
+        self.assertEqual(rc, status, out)
+        self.assertNotAnnounced(out)
+        self.assertEqual(self.read("retired.md"), self.EARLIER)
+        retired.unlink()
+        return out
+
+    def assertNotAnnounced(self, out):
+        self.assertNotRegex(out, re.compile(r"^(retired|dropped) ", re.M))
+
+    def assertBlocked(self, *sites, files):
+        """`retire` over `files` refuses, reporting a citation at each `(site, reftag)` alone."""
+        out = self.assertRefuses(1, *files)
+        self.assertEqual(re.findall(r"^(\S+:[0-9]+): still-cited \[(\S+)\] ", out, re.M),
+                         list(sites))
+
+
+class RetireRefusalTest(RetireRefusalCase):
+
+    def test_reftag_other_files_still_cite_refuses(self):
+        # The shared fixture with src/s.sh gone and the files citing it as they were.
+        self.write_index()
+        self.assertBlocked(("src/t.sh:1", "MSG-M3N4"), ("src/t.sh:1", "FN-K1L2"),
+                           ("docs/code.md:1", "FN-K1L2"), ("docs/code.md:1", "MSG-M3N4"),
+                           ("tests/s.sh:2", "MSG-M3N4"),
+                           files=("docs/a.md", "docs/b.md", "src/t.sh", "docs/code.md",
+                                  "tests/s.sh"))
+
+    def test_message_that_opens_with_an_expansion_refuses_at_its_own_emit_call(self):
+        # The emit call is still there and no longer reads as a definition, so without the refusal
+        # a code the program goes on printing is retired.
+        self.fixture("src/gone.sh", 'die MSG-G2N3 "${name}: no longer emitted"')
+        self.assertBlocked(("src/gone.sh:1", "MSG-G2N3"), files=("src/gone.sh", "src/kept.sh"))
+
+    def test_citation_beside_a_definition_refuses_and_a_second_definition_does_not(self):
+        for line in ('die MSG-K4P5 "still emitted"  # see MSG-G2N3',
+                     'die MSG-K4P5 "still emitted, unlike MSG-G2N3"'):
+            with self.subTest(line=line):
+                self.fixture("src/kept.sh", line)
+                self.assertBlocked(("src/kept.sh:1", "MSG-G2N3"), files=("src/kept.sh",))
+        self.fixture("src/kept.sh", 'warn MSG-K4P5 "still emitted"; die MSG-G2N3 "moved here"')
+        rc, out = self.retire("src/kept.sh")
+        self.assertEqual((rc, out), (0, ""))
+        self.assertFalse((self.root / "retired.md").exists())
+
+    def test_one_cited_reftag_refuses_the_batch(self):
+        # MSG-G2N3 is eligible and MSG-K4P5 is cited; the run without the citation records both.
+        self.fixture("docs/notes.md", "The refusal MSG-K4P5 names the path.")
+        self.assertBlocked(("docs/notes.md:1", "MSG-K4P5"), files=("docs/notes.md",))
+        self.fixture("docs/notes.md", "The refusal names the path.")
+        rc, out = self.retire("docs/notes.md")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(re.findall(r"^retired (\S+) ", out, re.M), ["MSG-G2N3", "MSG-K4P5"])
+
+    def test_citation_in_history_does_not_block_and_one_before_the_marker_does(self):
+        history = ("# ref-index: history", "%changelog", "- MSG-G2N3 names the path it refuses.")
+        self.fixture("packaging/x.spec", "%post", "# prints MSG-G2N3", *history)
+        self.assertBlocked(("packaging/x.spec:2", "MSG-G2N3"),
+                           files=("src/kept.sh", "packaging/x.spec"))
+        self.fixture("packaging/x.spec", "%post", "# prints the refusal", *history)
+        rc, out = self.retire("src/kept.sh", "packaging/x.spec")
+        self.assertEqual((rc, out), (0, "retired MSG-G2N3 (no longer emitted) from src/gone.sh\n"))
+
+    def test_file_that_cannot_be_read_refuses(self):
+        # The skipped file may hold the definition. A directory in a file's place cannot be read
+        # whoever runs the test, root included.
+        (self.root / "src/directory.sh").mkdir()
+        for unread in ("src/absent.sh", "src/directory.sh", "CHANGELOG.md"):
+            with self.subTest(unread=unread):
+                out = self.assertRefuses(2, "src/kept.sh", unread)
+                self.assertIn("cannot read %s" % unread, out)
+        rc, out = self.retire("src/kept.sh")
+        self.assertEqual((rc, out), (0, "retired MSG-G2N3 (no longer emitted) from src/gone.sh\n"))
+
+    def test_retired_file_that_cannot_be_read_refuses(self):
+        # Read as empty, it would have each id it lists recorded a second time.
+        (self.root / "retired.d").mkdir()
+        rc, out = self.retire("src/kept.sh", retired="retired.d")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("cannot read retired.d", out)
+        self.assertNotAnnounced(out)
+
+    def test_retired_file_that_cannot_be_written_announces_no_reftag(self):
+        rc, out = self.retire("src/kept.sh", retired="absent/retired.md")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("cannot write absent/retired.md", out)
+        self.assertNotAnnounced(out)
+
+
+class RetireBaselineTest(RetireRefusalCase):
+    """With `--baseline`, `retire` writes a row only for a reftag the baseline index holds and
+    drops the others by name; a file that is not a whole index refuses the run."""
+
+    RETIRED = "retired MSG-G2N3 (no longer emitted) from src/gone.sh\n"
+    DROPPED = "dropped MSG-B5C6 (added on the branch) from src/new.sh: base.md does not hold it\n"
+
+    def setUp(self):
+        super().setUp()
+        self.run_ri("generate", "src/gone.sh", "src/kept.sh", "--out", "base.md")
+        self.fixture("src/new.sh", 'die MSG-B5C6 "added on the branch"')
+        self.run_ri("generate", "src/gone.sh", "src/kept.sh", "src/new.sh", "--out", "index.md")
+
+    def test_reftag_the_baseline_holds_is_recorded_and_another_is_dropped(self):
+        rc, out = self.retire("src/kept.sh", "--baseline", "base.md")
+        self.assertEqual((rc, out), (0, self.RETIRED + self.DROPPED))
+        rows = [line for line in self.read("retired.md").splitlines() if "| MSG-" in line]
+        self.assertEqual([row.split(" | ")[1] for row in rows], ["MSG-G2N3"])
+
+    def test_repeat_run_leaves_the_retired_file_as_it_is(self):
+        self.retire("src/kept.sh", "--baseline", "base.md")
+        first = self.read("retired.md")
+        rc, out = self.retire("src/kept.sh", "--baseline", "base.md")
+        self.assertEqual((rc, out), (0, self.DROPPED))
+        self.assertEqual(self.read("retired.md"), first)
+
+    def test_run_that_drops_each_reftag_does_not_create_the_retired_file(self):
+        rc, out = self.retire("src/gone.sh", "src/kept.sh", "--baseline", "base.md")
+        self.assertEqual((rc, out), (0, self.DROPPED))
+        self.assertFalse((self.root / "retired.md").exists())
+
+    def test_index_without_reftags_is_a_baseline(self):
+        self.fixture("empty.md")
+        self.run_ri("generate", "empty.md", "--out", "base.md")
+        rc, out = self.retire("src/gone.sh", "src/kept.sh", "--baseline", "base.md")
+        self.assertEqual((rc, out), (0, self.DROPPED))
+
+    def test_without_the_option_each_reftag_is_recorded(self):
+        rc, out = self.retire("src/kept.sh")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(re.findall(r"^retired (\S+) ", out, re.M), ["MSG-G2N3", "MSG-B5C6"])
+
+    def test_cited_reftag_refuses_whether_or_not_the_baseline_holds_it(self):
+        for reftag in ("MSG-G2N3", "MSG-B5C6"):
+            with self.subTest(reftag=reftag):
+                self.fixture("docs/notes.md", "The refusal %s names the path." % reftag)
+                self.assertBlocked(("docs/notes.md:1", reftag),
+                                   files=("src/kept.sh", "docs/notes.md", "--baseline", "base.md"))
+
+    def test_baseline_that_cannot_be_read_refuses(self):
+        (self.root / "base.d").mkdir()
+        for baseline in ("absent.md", "base.d", ""):
+            with self.subTest(baseline=baseline):
+                out = self.assertRefuses(2, "src/kept.sh", "--baseline", baseline)
+                self.assertIn("cannot read %s:" % baseline, out)
+
+    def test_baseline_that_is_not_a_whole_index_refuses(self):
+        base = self.read("base.md")
+        head, rows = base[:base.index("| g2n3 ")], base[base.index("| g2n3 "):]
+        self.retire("src/kept.sh", retired="other-retired.md")
+        cases = {
+            "empty": "",
+            "cut in the prose": base[:40],
+            "cut before the ruled line": head[:head.rindex("|---|---|")],
+            "cut in a cell": base[:-12],
+            "cut at a cell's pipe": base[:base.rindex("|", 0, -4) + 1] + "\n",
+            "cut before the final newline": base[:-1],
+            "rows without the head": rows,
+            "a line that is not a row": base + "<<<<<<< HEAD\n",
+            "a retired file": self.read("other-retired.md"),
+            "prose": "# Notes\n",
+        }
+        for case, content in cases.items():
+            with self.subTest(case=case):
+                (self.root / "cut.md").write_text(content, encoding="utf-8")
+                out = self.assertRefuses(2, "src/kept.sh", "--baseline", "cut.md")
+                self.assertIn("cut.md is not a whole index", out)
+
+
 class HistoryTest(RefIndexCase):
     """A released changelog entry cites the codes live at its release, so a citation of a retired
     id after a `ref-index: history` comment line is history; before it, and in any other file, it
@@ -434,7 +682,9 @@ class HistoryTest(RefIndexCase):
     def setUp(self):
         super().setUp()
         self.write_index()
-        self.run_ri(*RetireTest.RETIRE_ARGS, "--release", "0.16.0")
+        self.drop_code_citations()
+        rc, out = self.run_ri(*RetireTest.RETIRE_ARGS, "--release", "0.16.0")
+        self.assertEqual(rc, 0, out)
         self.write_spec("- The refusal MSG-M3N4 names the path it refuses.")
         self.fixture("docs/notes.md", "The refusal MSG-M3N4 names the path it refuses.")
 

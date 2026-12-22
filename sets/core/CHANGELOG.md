@@ -7,6 +7,93 @@ follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-22
+
+### Added
+
+- **`retire --baseline` records what the main line held.** Given an
+  earlier index, such as the one at a branch's merge base,
+  `ref-index.py retire` writes a row only for a reftag that index holds,
+  and prints a `dropped` line for each other one. A file that cannot be
+  read, or is not a whole index, exits 2 and leaves the retired file as it
+  was. Before, a code added and removed on one branch took a row, which
+  was deleted by hand.
+- **`prose-check.py` reports a backreference left by a substitution.**
+  `substitution-residue`, a default check, reports a token from `\1` to `\9`
+  outside a code span, where a scripted edit put it in place of the text its
+  group held. A backreference meant as code takes backticks, as every literal
+  does.
+- **`prose-check.py --wrap --tie-list FILE` reports a line that ends on a tie
+  word.** `tie-ending` names a line of a paragraph whose last word, an article,
+  a conjunction, a preposition or a wh-word, belongs to the line after it. FILE
+  holds the words, as `ai-tools-fill.el` of `ai-tools-assets-tools` does,
+  and a file without a whole list ends the run at 2.
+
+### Changed
+
+- **The `ai-tools-reftags` skill states which ids are retired.** An id
+  added on a branch and dropped before the branch merges is removed, an id
+  on the main line or in a release is retired, and a message that is only
+  reworded keeps its code. Before, the skill had every dropped id retired.
+- **`prose-check.py --kept` compares sentence by sentence.** It reports
+  a boundary term, a plural or a modal that the sentences replacing a removed
+  one do not restate. Before, it compared the terms of a whole hunk, so a term
+  standing anywhere in the hunk hid its loss from another sentence. A sentence
+  that was only wrapped or moved within its file no longer reports.
+- **A `--kept` finding quotes what went and where it is stated now.** Each
+  carries the line of the old side, the lost words marked `[-...-]` in their
+  sentence, and a `layer` line, such
+  as `always-loaded -> path-scoped (<path>:<line>)`, or `unknown` where no
+  passage of the compared side states the fact. A caller that reads the report
+  finds the line number after the path, and the closing line counts findings
+  and clauses.
+- **`--kept` knows more of a security boundary.** Its terms take
+  in the isolation of a process (`NoNewPrivileges`, a controlling terminal,
+  SIGKILL), the identity of a path (an inode, a descriptor, exact-or-ancestor
+  matching), the state of a signature, the properties read from an input,
+  and which value wins. A term inside a file name is not read as a claim.
+- **`--wrap` without `--tie-list` prints a line on stdout** saying that tie
+  endings were not checked, a clean run included. The exit status is as before.
+
+### Fixed
+
+- **An address in a code span no longer hides the prose after it.**
+  `prose-check.py` read the backtick that closes `` `https://…` `` as part
+  of the address, so the text up to the next code span was taken for code
+  and that span for prose.
+- **`retire` refuses a reftag a file still cites.** Where a line outside
+  history cites a reftag that `ref-index.py retire` would record or drop,
+  it prints a `still-cited` finding at each such line, exits 1, and leaves
+  the retired file as it was, whatever else the run would have recorded.
+  Before, it recorded the reftag, so rewording a message to open with
+  an expansion (`"${name}: …"`), which reads as a citation, retired a code
+  the program still printed.
+- **`retire` refuses a run that did not read every file.** Where a source
+  file, a history file or the retired file cannot be read,
+  `ref-index.py retire` exits 2, does not announce a retirement, and leaves
+  the retired file as it was. Before, it skipped the file and recorded
+  every reftag that file defines as retired.
+- **The rest of a source line is read after a definition.**
+  `ref-index.py` reads a second emit call and a trailing comment
+  on the line, and a code named inside the message or a function's name.
+  Before, the first definition hid them: the index lacked the citation,
+  and `retire` recorded a code that the line still printed or cited.
+  An existing index may gain "cited by" entries, which `generate` writes.
+- **A URI whose address holds a parenthesis is read back from the index.**
+  `ref-index.py` ends the address at the `)` that closes the index row's
+  link. Before, `where` did not find such a URI, and `retire` recorded it
+  while the files still defined it.
+- **`prose-check.py` refuses where git fails.** `--staged`, `--kept`
+  and `--new` exit 2 with git's diagnostic where the diff or the revision
+  cannot be read. Before, `--staged` and `--kept` exited 0 without a finding,
+  and `--new` against a misspelled revision reported every finding in the file
+  as added. A file that a valid revision does not hold still reads as added.
+  `--staged` and `--kept` also read the diff in a repository that sets
+  `diff.mnemonicPrefix` or `diff.noprefix`, where they exited 0 without reading
+  a file.
+  `--new` beside `--config-header` or `--print-width`, which dropped
+  the revision without a word, is a usage error.
+
 ## [0.4.0] - 2026-12-03
 
 ### Changed

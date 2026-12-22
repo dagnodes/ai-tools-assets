@@ -73,7 +73,8 @@
 # the tool is the defect".
 #
 # A reftag that leaves the tree is RETIRED, never freed: `retire` moves each index row whose
-# target is gone into a second file, with the date, and `new` draws against that file too. A
+# target is gone into a second file, with the date, and `new` draws against that file too. One that
+# leaves on the branch that added it is DROPPED, which `retire` decides from a baseline index. A
 # message code lands in a durable audit trail, so an id re-minted for another situation would
 # make an old journal line resolve to the wrong one. `check --retired` reports a retired reftag
 # defined again as `resurrected`, and a citation of one as `retired`, except in HISTORY: a released
@@ -95,8 +96,16 @@
 #                                   written elsewhere is then compared with the committed one.
 #   retire FILE... --index --retired  append to the retired file each index row whose reftag
 #        [--release VERSION]        the files no longer define, dated and stamped with the
-#                                   release given; run before `generate`, which is stateless
-#                                   and would drop the row without a trace
+#        [--baseline PATH]          release given; run before `generate`, which is stateless
+#                                   and would drop the row without a trace. `--baseline` names
+#                                   an earlier index, as the main line holds it: a reftag that
+#                                   index lacks never left the branch that added it, so it is
+#                                   dropped by name and does not take a row. It exits before it
+#                                   writes: 1 when a line outside history cites a reftag it
+#                                   would record or drop, naming each such line, and 2 when
+#                                   a file it reads could not be read, since that file may hold
+#                                   the definition, or the baseline is not a whole index. A write
+#                                   that fails exits 2 as well, and names the file
 #   kinds                           the registry: each kind and code family, its reftag form,
 #                                   and what it names, so a writer picks one without reading
 #                                   this file
@@ -194,7 +203,7 @@ CODE_TARGET = re.compile(rf"((?:FN|NOTE)-{UPPER_ID}):[ \t]+(.*)")
 # A message target is the emit call: the token, then the quoted message it labels. The name is
 # the message's first line, so a string opening with an expansion does not name a message and
 # its site reads as a reference; the word before the token is the emitter, recorded for the index.
-MSG_TARGET = re.compile(rf"(MSG-{UPPER_ID})[ \t]+(['\"])(?!\$)(.*)")
+MSG_TARGET = re.compile(rf"(MSG-{UPPER_ID})[ \t]+(['\"])(?!\$)")
 # The emit call itself: the code is the command's FIRST argument, so what precedes it is the
 # emitter word and nothing else on that command -- the start of the line, or a separator that
 # opens one. A code passed as a LATER argument is a citation: a test that names the code it
@@ -225,8 +234,9 @@ TABLE_ROW = re.compile(r"^\s*\|")
 HEADING = re.compile(r"^(#{1,6})\s")
 COMMENT_LINE = re.compile(r"^\s*(#|//|/\*|\*|--|;|<!--|\"\"\")")
 BASH_FUNCTION = re.compile(r"^\s*(?:function\s+)?[A-Za-z_][\w-]*\s*\(\)\s*\{?\s*$|^\s*function\s+\w+")
-# An index or retired-file row: the id, the reftag (linked or bare), then the remaining cells.
-INDEX_ROW = re.compile(r"^\|\s*(" + LOWER_ID + r")\s*\|\s*(?:\[([^\]]+)\]\([^)]*\)|(\S+))\s*\|(.*)\|\s*$")
+# An index or retired-file row: the id, the reftag (linked or bare), then the remaining cells. The
+# link ends at the `)` that closes its cell, since a URI's address may hold one of its own.
+INDEX_ROW = re.compile(r"^\|\s*(" + LOWER_ID + r")\s*\|\s*(?:\[([^\]]+)\]\(.*?\)|(\S+))\s*\|(.*)\|\s*$")
 # A cell splits on an UNESCAPED pipe. A name may hold one -- a message naming an option set reads
 # `--scope minimal|full` -- and a raw pipe there would open a column, so it is written `\|` and
 # read back plain. A row therefore carries one cell per column whatever its values say.
@@ -257,6 +267,11 @@ cannot fix -- a message code's name is a runtime string, and rewording one is a 
 | Id | Reftag | Name | File | Cited by | Emitter |
 |---|---|---|---|---|---|
 """
+
+# The table head that ends INDEX_HEADER, and the cells `index_entry` reads from a row under it: one
+# for each column but the reftag's.
+INDEX_TABLE_HEAD = INDEX_HEADER.splitlines()[-2:]
+INDEX_ENTRY_CELLS = INDEX_TABLE_HEAD[0].count("|") - 2
 
 RETIRED_HEADER = """# Retired cross-references
 
@@ -295,8 +310,8 @@ class Target:
         self.url, self.example, self.emitter = url, example, emitter
 
 
-def message_name(quote, rest):
-    """The message's first line: the text up to the quote that closes it, or the whole rest.
+def message_end(quote, rest):
+    """Where in `rest` the quote closing the message stands, or its length when no quote does.
 
     A double-quoted string re-opens quoting inside a `$(...)` command substitution, so a quote
     written there does not close the message and the scan steps over the substitution to its
@@ -305,13 +320,13 @@ def message_name(quote, rest):
     """
     if quote == "'":
         end = rest.find(quote)
-        return (rest if end < 0 else rest[:end]).strip()
+        return len(rest) if end < 0 else end
     index = 0
     while index < len(rest):
         if rest[index] == "\\":
             index += 2
         elif rest[index] == quote:
-            return rest[:index].strip()
+            return index
         elif rest.startswith("$(", index):
             depth, index = 1, index + 2
             while index < len(rest) and depth:
@@ -319,7 +334,14 @@ def message_name(quote, rest):
                 index += 1
         else:
             index += 1
-    return rest.strip()
+    return len(rest)
+
+
+def blank(text, spans):
+    """`text` with each (start, end) span overwritten by spaces, so every other column holds."""
+    for start, end in spans:
+        text = text[:start] + " " * (end - start) + text[end:]
+    return text
 
 
 def is_markdown(path):
@@ -336,19 +358,26 @@ def id_of(reftag):
     return reftag.rsplit("-", 1)[1].lower()
 
 
-def read_lines(path):
-    """The lines of `path`, or None with a message on stderr when it cannot be read.
+def read_text(path):
+    """The text of `path`, or None with a message on stderr when it cannot be read.
 
-    A path that cannot be read is recorded in `_unread_paths`, which `check` reads for its exit
-    status: a scan skips the file, so a clean report would otherwise cover less than was asked.
+    A path that cannot be read is recorded in `_unread_paths`, which `check` and `retire` read for
+    their exit status: a scan skips the file, so a clean report would otherwise cover less than was
+    asked, and a reftag the file defines would read as gone.
     """
     try:
         with open(path, errors="ignore") as handle:
-            return handle.read().splitlines()
+            return handle.read()
     except OSError as exc:
         print(f"ref-index: cannot read {path}: {exc}", file=sys.stderr)
         _unread_paths.add(path)
         return None
+
+
+def read_lines(path):
+    """The lines of `path`, or None when `read_text` cannot read it."""
+    text = read_text(path)
+    return None if text is None else text.splitlines()
 
 
 def ignored_file(lines):
@@ -454,25 +483,33 @@ def scan(paths):
                 for site in TOKEN.finditer(text):
                     references.append((path, number, site.group(1), None, True))
             else:
-                emit_spans = []
+                # A call that breaks before its message is joined with the next line to read the
+                # message; what else that line holds is read when the scan reaches it.
+                joined = text
                 if CONTINUED_CODE.search(text) and number < len(lines):
-                    text = text[:-1] + " " + lines[number].strip()
-                for match in MSG_TARGET.finditer(text):
-                    emitter = EMIT_CALL.search(text[:match.start()])
+                    joined = text[:-1] + " " + lines[number].strip()
+                messages, defined, position = [], [], 0
+                while True:
+                    match = MSG_TARGET.search(joined, position)
+                    if match is None or match.start() >= len(text):
+                        break
+                    position = match.end()
+                    emitter = EMIT_CALL.search(joined[:match.start()])
                     if emitter is None:      # a code carried as a later argument cites a message
                         continue
-                    found.append(Target(match.group(1), message_name(match.group(2), match.group(3)),
+                    position += message_end(match.group(2), joined[match.end():])
+                    found.append(Target(match.group(1), joined[match.end():position].strip(),
                                         path, number, emitter=emitter.group(1)))
-                    emit_spans.append(match.span())
-                # Only an emit call's span is consumed; a citation's token is left for the
-                # reference scan below, which is what puts the citing file in "cited by".
-                for start, end in reversed(emit_spans):
-                    text = text[:start] + " " + text[end:]
-                for match in CODE_TARGET.finditer(text):
+                    messages.append((match.start(), position))
+                    defined.append(match.span(1))
+                for match in CODE_TARGET.finditer(blank(text, messages)):
                     name = match.group(2).strip().rstrip("\\\"' ")
                     found.append(Target(match.group(1), name, path, number))
-                text = CODE_TARGET.sub(" ", text)
-                for site in TOKEN.finditer(text):
+                    defined.append(match.span(1))
+                # A definition takes its own token alone. A code inside the message, in a comment
+                # after the call, or in a function's name is a citation, and puts the file in
+                # "cited by".
+                for site in TOKEN.finditer(blank(text, defined)):
                     references.append((path, number, site.group(1), None, False))
             for target in found:
                 if target.reftag in targets:
@@ -635,6 +672,12 @@ def history_starts(paths):
     return starts
 
 
+def in_history(history, path, number):
+    """Whether line `number` of `path` is after the marker `history_starts` found in the file."""
+    start = history.get(path)
+    return start is not None and number > start
+
+
 def escape_cell(value):
     """Return the value with each pipe escaped, so it does not open a table column."""
     return value.replace("|", r"\|")
@@ -645,18 +688,47 @@ def unescape_cell(value):
     return value.replace(r"\|", "|")
 
 
+def index_entry(line):
+    """(reftag, (id, name, file, cited by, ...)) from a row of an index or a retired file: the
+    cells after the reftag, in order, so a retired row carries its date and release last. None for
+    any other line."""
+    row = INDEX_ROW.match(line)
+    if row is None:
+        return None
+    cells = [unescape_cell(part.strip()) for part in CELL.split(row.group(4))]
+    return row.group(2) or row.group(3), (row.group(1), *cells)
+
+
 def read_index(path):
-    """{reftag: (id, name, file, cited by, ...)} from an index or a retired file: the row's cells
-    after the reftag, in order, so a retired row carries its date last. None when unreadable."""
+    """{reftag: (id, name, file, cited by, ...)} from an index or a retired file, any line that is
+    not a row skipped. None when unreadable."""
     lines = read_lines(path)
     if lines is None:
         return None
-    entries = {}
-    for row in map(INDEX_ROW.match, lines):
-        if row:
-            cells = [unescape_cell(part.strip()) for part in CELL.split(row.group(4))]
-            entries[row.group(2) or row.group(3)] = (row.group(1), *cells)
-    return entries
+    return dict(entry for entry in map(index_entry, lines) if entry)
+
+
+def read_baseline(path):
+    """The reftags a baseline index holds, or None with a message on stderr when it is not whole.
+
+    `retire` drops a reftag the baseline lacks without a row, so a file that lost rows would lose
+    each one's id. The file therefore reads as `generate` writes it: the table head, then rows
+    alone, each with a cell for every column, the last one ended by its newline. A file cut between
+    two rows is a well-formed shorter index and passes, so `retire` names each reftag it drops.
+    """
+    text = read_text(path)
+    if text is None:
+        return None
+    lines = text.splitlines()
+    head = next((number for number in range(len(lines))
+                 if lines[number:number + 2] == INDEX_TABLE_HEAD), None)
+    entries = [] if head is None else [index_entry(line) for line in lines[head + 2:]]
+    if (head is None or not text.endswith("\n")
+            or any(entry is None or len(entry[1]) != INDEX_ENTRY_CELLS for entry in entries)):
+        print(f"ref-index: {path} is not a whole index, so no reftag is retired; give --baseline "
+              f"a file as `generate` writes it", file=sys.stderr)
+        return None
+    return {reftag for reftag, _ in entries}
 
 
 def read_retired(path):
@@ -697,28 +769,70 @@ def command_retire(args):
     Reads the committed index rather than the tree's last state, so it runs before `generate`
     rewrites the index; a row already retired is left as it is, and the file is created with
     its header on the first retirement.
+
+    The whole run is decided before the write, and each retirement is announced after it. A file
+    that could not be read refuses the run: a source file may hold the definition, and the retired
+    file may already list the reftag. So does a reftag that leaves while a line outside history
+    cites it: the citation may be the definition itself, in a form the scan reads as a citation.
+
+    Given a baseline index, a reftag it lacks was added since the baseline and is dropped: it is
+    announced and does not take a row.
     """
     entries = read_index(args.index)
     if entries is None:
         return 2
-    targets = scan(args.paths)[0]
+    baseline = None
+    if args.baseline is not None:
+        baseline = read_baseline(args.baseline)
+        if baseline is None:
+            return 2
+    targets, _, references, _ = scan(args.paths)
     retired = read_retired(args.retired)
+    leaving = {reftag: cells for reftag, cells in entries.items()
+               if reftag not in targets and reftag not in retired}
+    cited = [(path, number, reftag) for path, number, reftag, _, _ in references
+             if reftag in leaving]
+    history = history_starts(sorted({path for path, _, _ in cited}))
+    if _unread_paths:
+        print(f"ref-index: {len(_unread_paths)} file(s) could not be read, so no reftag is retired; "
+              f"make each one readable, and leave out only a file that was deleted", file=sys.stderr)
+        return 2
+    blocked = set()
+    for path, number, reftag in cited:
+        if in_history(history, path, number):
+            continue
+        blocked.add(reftag)
+        name, file = leaving[reftag][1:3]
+        print(f"{path}:{number}: still-cited [{reftag}] -- the index names it {name!r} in {file}, "
+              f"and the files do not define it; restore the definition (a message that opens with "
+              f"an expansion is read as a citation), or drop the citation")
+    if blocked:
+        print(f"ref-index: {len(blocked)} reftag(s) the files no longer define are still cited, so "
+              f"no reftag is retired", file=sys.stderr)
+        return 1
     today = datetime.date.today().isoformat()
-    rows = []
-    for reftag, cells in entries.items():
-        if reftag in targets or reftag in retired:
+    rows, announced = [], []
+    for reftag, cells in leaving.items():
+        if baseline is not None and reftag not in baseline:
+            announced.append(f"dropped {reftag} ({cells[1]}) from {cells[2]}: {args.baseline} does "
+                             f"not hold it")
             continue
         # The index row's cells after the id, restored to the index's column count and re-escaped
         # for the row they are written into; a row from an older index without the emitter column
         # takes an empty one.
         body = [escape_cell(value) for value in cells[1:]] + [""] * (4 - len(cells[1:]))
         rows.append(f"| {cells[0]} | {reftag} | {' | '.join(body[:4])} | {today} | {args.release} |")
-        print(f"retired {reftag} ({cells[1]}) from {cells[2]}")
-    if not rows:
-        return 0
-    text = "" if os.path.exists(args.retired) else RETIRED_HEADER
-    with open(args.retired, "a") as handle:
-        handle.write(text + "".join(row + "\n" for row in rows))
+        announced.append(f"retired {reftag} ({cells[1]}) from {cells[2]}")
+    if rows:
+        text = "" if os.path.exists(args.retired) else RETIRED_HEADER
+        try:
+            with open(args.retired, "a") as handle:
+                handle.write(text + "".join(row + "\n" for row in rows))
+        except OSError as exc:
+            print(f"ref-index: cannot write {args.retired}: {exc}", file=sys.stderr)
+            return 2
+    for line in announced:
+        print(line)
     return 0
 
 
@@ -887,8 +1001,7 @@ def command_check(args):
     for path, number, reftag, link, in_document in references:
         target = targets.get(reftag)
         if (target is None or target.example) and reftag in retired:
-            start = history.get(path)
-            if start is not None and number > start:
+            if in_history(history, path, number):
                 continue
             count += 1
             row = retired[reftag]
@@ -987,6 +1100,9 @@ def main():
                         help="the retired-reftag file, created on the first retirement")
     retire.add_argument("--release", metavar="VERSION", default="",
                         help="the release the tree is at, recorded on each row (default: empty)")
+    retire.add_argument("--baseline", metavar="PATH",
+                        help="an earlier index: a reftag it does not hold is dropped without a row "
+                             "(default: each reftag takes a row)")
     retire.set_defaults(run=command_retire)
 
     kinds = commands.add_parser("kinds", help="print the kinds and code families, with what "

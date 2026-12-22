@@ -72,10 +72,27 @@ python3 scripts/prose-check.py --all <file>...
 python3 scripts/prose-check.py --kept <base>
 ```
 
-`--all` catches a figure moved into an inflection the default checks leave alone. `--kept` compares the two sides
-of the diff and reports a dropped term, a narrowed number, and a weakened modality — three of the four that [Carry four
-things through every edit](#carry-four-things-through-every-edit) names. The fourth, a dropped fact, has no check,
-so read for it. Both modes report and neither decides: whether two sets are disjoint is not a question a regex answers.
+`--all` catches a figure moved into an inflection the default checks leave alone. `--kept` compares each sentence
+the diff removed with the sentences that replaced it, and reports a dropped term, a narrowed number, and a weakened
+modality — three of the four that [Carry four things through every edit](#carry-four-things-through-every-edit) names.
+The fourth, a dropped fact, has no check of its own, so read for it. Both modes report and neither decides: whether two
+sets are disjoint is not a question a regex answers.
+
+```text
+CLAUDE.md:12: dropped [sticky] -- restate it, or confirm the new wording still rules out the same thing
+    - The plugin directory is [-setgid and sticky,-] so a job keeps its files there.
+    layer: always-loaded -> path-scoped (.claude/rules/plugins.rule.md:31)
+```
+
+The line is the one the old side holds, and the words between `[-` and `-]` are the ones that went. The `layer` line
+says where a reader has the fact now. **A fact that moved is not yet a fact kept**: one that left a page every session
+loads for a path-scoped rule, a header or a source comment is absent from every session that does not open that file.
+The destination is matched by its words, so open it, and decide whether this page's reader still needs the fact.
+`unknown` means that the check did not find a passage that states it.
+
+**A silent run is not a proof.** The mode reads words, so it does not see a claim that changed around them:
+`does not disclose` restated as `discloses`, or a refusal that now belongs to another component the rewritten sentence
+names. Read the two sides of a sentence that states who may do what.
 
 Two points about running the checks:
 
@@ -83,6 +100,5 @@ Two points about running the checks:
   so `--kept <rev>` reports only the findings belonging to the part in hand, rather than every change since the branch
   point.
 - **To see what the edit itself added, use `--new <revision>` rather than comparing two runs.** It pairs findings
-  by content and then by check within a file, where a line-wise comparison of two runs treats every finding that
-  merely moved as new. [Running
-  the checker](checks.md) has the modes.
+  by content and then by check within a file, where a line-wise comparison of two runs treats every finding that merely
+  moved as new. [Running the checker](checks.md) has the modes.
