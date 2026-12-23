@@ -21,7 +21,7 @@ jobs:
   # `ai-tools-assets / tests (python 3.12)`, the exact contexts the ruleset
   # on main requires.
   ai-tools-assets:
-    uses: dagnodes/ai-tools-assets-tools/.github/workflows/validate.yml@4fdf13b2a8ee6eb4cce9a7ea221efd83c41be070 # v1.7.0
+    uses: dagnodes/ai-tools-assets-tools/.github/workflows/validate.yml@4b4f43530e6c53e0fba8c23dc8b01d720b50f0af # v1.8.0
     with:
       # The sign-off check fails the job here; the reusable workflow reports it alone until a caller sets this.
       enforce-signoff: true
